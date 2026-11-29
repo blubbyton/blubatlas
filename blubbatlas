@@ -63571,6 +63571,114 @@ do
  end
 end
 
+do
+    local shop = {}
+    state.rbcDriveShop = shop
+
+    function shop:Choose(data, excluded)
+        local selected = cfg.rbc.buydrives or {}
+        if not next(selected) and cfg.rbc.driveruns then
+            selected = {Blue = true, Red = true, White = true, Glitched = true}
+        end
+        local ok, types = pcall(secureCall, gameApi.EggTypes)
+        types = ok and type(types) == "table" and types or {}
+        local best
+        for _, color in ipairs({"Glitched", "Blue", "Red", "White"}) do
+            if selected[color] == true and not excluded[color] then
+                local item = color .. "Drive"
+                local count = (data.Eggs or {})[item] or 0
+                local capacity = types[item] and tonumber(types[item].Capacity) or 5
+                local package = {Category = "Bundle", Type = "Robo Bear " .. color .. " Drive", Amount = 1}
+                local priced, affordable = pcall(gameApi.CanBuy, gameApi, data, nil, package)
+                local checked, allowed = pcall(secureCall, gameApi.ItemPackages.CanPurchase, package, data)
+                if count < capacity and priced and affordable and checked and allowed
+                    and (not best or count < best.count) then
+                    best = {color = color, item = item, count = count, package = package}
+                end
+            end
+        end
+        return best
+    end
+
+    function shop:BuyAll()
+        if state.stop or not cfg.rbc.enabled or os.clock() < (self.retryAt or 0) then return end
+        gameApi:CacheUpdate()
+        local data = gameApi:Cache()
+        if self.pending then
+            local count = (data.Eggs or {})[self.pending.item] or 0
+            if count > self.pending.before then
+                self.pending = nil
+            elseif os.clock() < self.pending.deadline then
+                return
+            else
+                self.pending = nil
+                self.retryAt = os.clock() + 10
+                logger.warn("Drive purchase was not confirmed; retry delayed")
+                return
+            end
+        end
+        local excluded = {}
+        for attempt = 1, 20 do
+            if state.stop or not cfg.rbc.enabled then return end
+            local best = self:Choose(data, excluded)
+            if not best then return end
+            local shops = workspace:FindFirstChild("Shops")
+            local store = shops and shops:FindFirstChild("RoboBearChallenge")
+            local items = store and store:FindFirstChild("Items")
+            local display = items and items:FindFirstChild(best.item)
+            if not display or not display:IsA("BasePart") then
+                logger.warn("Drive shop display is unavailable", best.color)
+                return
+            end
+            local destination = display.Position
+            if distanceTo(destination) > 12 then goTo(destination, "Drive Shop") end
+            if state.stop or not cfg.rbc.enabled then return end
+            if distanceTo(destination) > 10 then walkTo(destination, 2, 8) end
+            if distanceTo(destination) > 16 then
+                self.retryAt = os.clock() + 5
+                logger.warn("Could not reach the drive shop; retry delayed")
+                return
+            end
+            gameApi:CacheUpdate()
+            data = gameApi:Cache()
+            -- Requote at the shop, because spending and prices can change during travel.
+            local priced, affordable = pcall(gameApi.CanBuy, gameApi, data, nil, best.package)
+            if not priced or not affordable then
+                excluded[best.color] = true
+                continue
+            end
+            local before = (data.Eggs or {})[best.item] or 0
+            self.pending = {item = best.item, before = before, deadline = os.clock() + 20}
+            logger.log("Buying", best.color, "Drive")
+            local ok, result = pcall(function() return gameApi:Event("ItemPackageEvent", "Purchase", best.package) end)
+            if ok and result == false then
+                self.pending = nil
+                excluded[best.color] = true
+                continue
+            end
+            local confirmed = false
+            local deadline = os.clock() + 3
+            repeat
+                gameApi:CacheUpdate()
+                data = gameApi:Cache()
+                if ((data.Eggs or {})[best.item] or 0) > before then
+                    confirmed = true
+                    self.pending = nil
+                    inventory.time.Cog = nil
+                    inventory.time[best.color .. " Drive"] = nil
+                    break
+                end
+                if state.stop or not cfg.rbc.enabled then return end
+                task.wait(0.15)
+            until os.clock() >= deadline
+            if not confirmed then
+                logger.warn("Waiting for", best.color, "Drive purchase confirmation")
+                return
+            end
+        end
+    end
+end
+
 	local rbcAmuletCheck
 
 	rbcAmuletCheck = function()
@@ -64569,7 +64677,7 @@ end
 				task.wait(0.2)
 				rbcAmuletCheck()
 			end
-		elseif not (not inventory:Has({ ["Robo Pass"] = 1 }, true) and not inventory:Has({ Cog = 1 })) then
+		elseif (((gameApi:Cache("Eggs") or {}).RoboPass or 0) > 0 or ((gameApi:Cache("Eggs") or {}).Cog or 0) > 0) then
 			if rbc.disableroundend then
 				controls["Auto RBC"].Set(false)
 				rbc.disableroundend = nil
@@ -64671,59 +64779,10 @@ end
 
 			local dialog = gameGui.Dialog
 
-			local buyAttempts = 0
-			local cacheData = gameApi:Cache()
-			local Cog = inventory:Get("Cog", true) or 0
-			inventory.time.Cog = nil
+            state.rbcDriveShop:BuyAll()
+            if state.stop or not cfg.rbc.enabled then return end
 
-				if true then
-				if RunService.Heartbeat:Wait() then
-					buyAttempts += 1
-					local bestDrive = nil
-
-					local driveTypes = (cfg.rbc.buydrives and next(cfg.rbc.buydrives)) and cfg.rbc.buydrives or { Blue = true, Red = true, White = true, Glitched = true }
-					for k in pairs(driveTypes) do
-						local driveCount = inventory:Get(k .. " Drive", true) or 0
-						inventory.time[k .. " Drive"] = nil
-
-
-						if driveCount < 5 and (not bestDrive or driveCount < bestDrive.amount or (driveCount == bestDrive.amount and k == "Glitched")) then
-							bestDrive = { drive = k, amount = driveCount }
-						end
-					end
-
-					if bestDrive then
-						local drivePurchase = { Category = "Bundle", Type = "Robo Bear " .. bestDrive.drive .. " Drive", Amount = 1 }
-
-						if true then
-							local vector2 = Vector3.new(-473, 61, 111)
-							logger.log("Buying", bestDrive.drive, "Drive")
-
-							if distanceTo(vector2) > 10 then
-								goTo(vector2, "Digital Bee Shop")
-							end
-
-							while distanceTo(vector2) > 5 do task.wait(0.1) end
-							gameApi:Event("ItemPackageEvent", "Purchase", drivePurchase)
-							cacheData = gameApi:CacheUpdate()
-
-							Cog = inventory:Get("Cog") or 0
-							inventory.time.Cog = nil
-						end
-
-
-					end
-				end
-
-
-			end
-
-
-
-			local dialog = gameGui.Dialog
-
-
-			local dialog = gameGui.Dialog
+            local dialog = gameGui.Dialog
 			local roboBear = workspace.NPCs["Robo Bear"]
 			goTo(roboBear.Platform.Position, "Robo Bear")
 
