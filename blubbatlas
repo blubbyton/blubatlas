@@ -791,6 +791,7 @@ local cfg = {
 		prog = false,
 		progblender = true,
 		route = false,
+        routebuilder = {enabled = false, steps = {}},
 		hiddenstickers = false,
 		meteor = false,
 		honeystorm = false,
@@ -1445,6 +1446,7 @@ function configStore:Import(value)
 	return result
 end
 configStore.customKeys={
+ toys={"routebuilder"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
  progression={"ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
@@ -55856,7 +55858,9 @@ end
 				return
 			end
 			local recipeInfo = secureCall(gameApi.Blender, recipe)
-			local requiredIngredients = {}
+            if type(recipeInfo) ~= "table" or type(recipeInfo.Ingredients) ~= "table" or not count or count < 1 then return end
+            count = math.max(1, math.ceil(count))
+            local requiredIngredients = {}
 			local missingIngredients = {}
 
 			for _, ingredient in ipairs(recipeInfo.Ingredients) do
@@ -55865,13 +55869,13 @@ end
 
 			for _, requiredIngredient in ipairs(requiredIngredients) do
 				if not secureCall(gameApi.ItemPackages.PlayerHas, requiredIngredient, playerCache) then
-					table.insert(missingIngredients, requiredIngredient)
+					local missing = {Category = requiredIngredient.Category, Type = requiredIngredient.Type, Amount = requiredIngredient.Amount}
+                    if missing.Category == "Eggs" then missing.Amount = math.max(0, missing.Amount - ((playerCache.Eggs or {})[missing.Type] or 0)) end
+                    table.insert(missingIngredients, missing)
 				end
 			end
 
-			local v147, v148, v149
-
-			for _, missingIngredient in v147, v148, v149 do
+			for _, missingIngredient in ipairs(missingIngredients) do
 				if cfg.toys.progblender then
 					logger.log(logPrefix, "Crafting x" .. count, recipe)
 					logger.log(logPrefix, "Missing x" .. missingIngredient.Amount, missingIngredient.Type)
@@ -55894,8 +55898,10 @@ end
 				setTimer("Blender", os.time() + craftTime)
 				gameApi:CacheSet("BlenderState", BlenderCommand)
 
-				if not (not speedUp or not inventory:Has({ Ticket = count / recipeInfo.AutoCompletePerTicket })) then
+				if speedUp and tonumber(recipeInfo.AutoCompletePerTicket) and recipeInfo.AutoCompletePerTicket > 0 and inventory:Has({ Ticket = math.ceil(count / recipeInfo.AutoCompletePerTicket) }) then
 					gameApi:Event("BlenderCommand", "SpeedUpOrder")
+                    gameApi:CacheUpdate()
+                    setTimer("Blender", os.time() + 1)
 				end
 			end
 		end
@@ -65234,7 +65240,7 @@ end
 			local hasEmptyCell = nil
 			local blenderQueue = {}
 			local ipairs_ = ipairs
-			local route = cfg.toys.route or progression.default
+			local route = progression:Route()
 
 			for _, routeStep in ipairs_(route) do
 				if not (routeStep.Type ~= "Bees" or type(routeStep.Data) ~= "number") then
@@ -65290,7 +65296,7 @@ end
 
 				if hasEmptyCell then
 					local ipairs_2 = ipairs
-					local route2 = cfg.toys.route or progression.default
+					local route2 = progression:Route()
 
 					for _, eventStep in ipairs_2(route2) do
 						if eventStep.Type == "Event Bee" then
@@ -65386,7 +65392,7 @@ end
             local masterRoomOpen = gateOpen("Master Room Gate", 15)
             local dapperShopOpen = gateOpen("Dapper Shop", 10)
 			local ipairs_2 = ipairs
-			local route2 = cfg.toys.route or progression.default
+			local route2 = progression:Route()
 
 			for _, routeItem in ipairs_2(route2) do
 				if not (routeItem.Type ~= "Present" or not ((playerData.Eggs.Present or 0) > 0)) then
@@ -65577,7 +65583,7 @@ end
 								name = "BlueHQ"
 							end
 
-							if not (not name or not ((not ownedIndex or ownedIndex < itemIndex) and (nextItem ~= "Petal Wand" or hasPetalBelt) and (name == "BasicShop" or not ((name ~= "ProShop" or not (state.bees >= 10)) and (name ~= "DiamondMaskShop" or not (state.bees >= 15)) and (name ~= "Mountaintop" or not (state.bees >= 25)) and (name ~= "Petal Shop" or not (state.bees >= 35)) and (name ~= "BlueHQ" or not state.bluehq) and (name ~= "RedHQ" or not state.redhq) and (name ~= "GummyBearShop" or not gooBadgeUnlocked) and (name ~= "LavaShop" or cfg.vars.movement ~= "Tween") and (name ~= "CoconutShop" or not mobCooldown(monsterSpawners.CoconutCrab)) and (name ~= "DapperPlanterShop" or not dapperShopOpen) and (name ~= "BadgeBearersGuild" or not badgeGateOpen) and (name ~= "MasterRoomShop" or not masterRoomOpen))))) then
+							if not (not name or not ((not ownedIndex or ownedIndex < itemIndex) and (state.routeBuilder and state.routeBuilder:Config().enabled or nextItem ~= "Petal Wand" or hasPetalBelt) and (name == "BasicShop" or not ((name ~= "ProShop" or not (state.bees >= 10)) and (name ~= "DiamondMaskShop" or not (state.bees >= 15)) and (name ~= "Mountaintop" or not (state.bees >= 25)) and (name ~= "Petal Shop" or not (state.bees >= 35)) and (name ~= "BlueHQ" or not state.bluehq) and (name ~= "RedHQ" or not state.redhq) and (name ~= "GummyBearShop" or not gooBadgeUnlocked) and (name ~= "LavaShop" or cfg.vars.movement ~= "Tween") and (name ~= "CoconutShop" or not mobCooldown(monsterSpawners.CoconutCrab)) and (name ~= "DapperPlanterShop" or not dapperShopOpen) and (name ~= "BadgeBearersGuild" or not badgeGateOpen) and (name ~= "MasterRoomShop" or not masterRoomOpen))))) then
 								local itemPackage = { Type = nextItem, Category = itemCategory }
 
 								if itemCategory == "Eggs" then
@@ -65831,9 +65837,13 @@ end
 				end
 			end
 
-			if not badgeGateOpen then
-			else
-				local ok = not getTimer("Blender")
+            if state.routeBuilder and #blenderQueue > 0 and badgeGateOpen then
+                state.routeBuilder:CraftQueue(blenderQueue)
+                return
+            end
+            if not badgeGateOpen then
+            else
+                local ok = not getTimer("Blender")
 
 				if not ok then
 					local now = os.time()
@@ -65862,6 +65872,196 @@ end
 			end
 		end,
 	}
+
+do
+    local builder = {status = "Create a route or continue using your existing route."}
+    state.routeBuilder = builder
+    local fruitFields = {
+        Strawberry = {"Strawberry Field", "Rose Field", "Mushroom Field"},
+        Blueberry = {"Pine Tree Forest", "Bamboo Field", "Blue Flower Field"},
+        SunflowerSeed = {"Sunflower Field"},
+        Pineapple = {"Pineapple Patch"},
+    }
+
+    function builder:Config()
+        local config = cfg.toys.routebuilder
+        if type(config) ~= "table" then config = {}; cfg.toys.routebuilder = config end
+        if type(config.steps) ~= "table" then config.steps = {} end
+        config.enabled = config.enabled == true
+        return config
+    end
+
+    function builder:Status(message)
+        self.status = message
+        if self.statusLabel and self.statusLabel.Parent then self.statusLabel.Text = message end
+    end
+
+    function builder:Import(value)
+        if type(value) ~= "table" or type(value.steps) ~= "table" or #value.steps > 200 then
+            return false, "Expected an ordered route with at most 200 steps."
+        end
+        local config = {enabled = value.enabled == true, steps = {}}
+        for _, step in ipairs(value.steps) do
+            if type(step) ~= "table" then return false, "Invalid route step." end
+            if step.Kind == "Bees" then
+                local count = tonumber(step.Count)
+                if not count or count ~= count or count < 1 or count > 50 then return false, "Bee targets must be 1–50." end
+                table.insert(config.steps, {Kind = "Bees", Count = math.floor(count), Enabled = step.Enabled ~= false})
+            elseif step.Kind == "Gear" and type(step.Item) == "string" and self:Package(step.Item) then
+                table.insert(config.steps, {Kind = "Gear", Item = step.Item, Enabled = step.Enabled ~= false,
+                    Craft = step.Craft == true, Tickets = step.Tickets == true})
+            else
+                return false, "The route contains an unknown gear item or step."
+            end
+        end
+        cfg.toys.routebuilder = config
+        self.farmField, self.activeStep = nil, nil
+        remoteData.time = nil
+        saveConfig()
+        if self.Render then self.Render() end
+        return true
+    end
+
+    function builder:Package(item)
+        for group, names in pairs(remoteData.items) do
+            if table.find(names, item) then
+                local category = group == "tools" and "Collector"
+                    or group == "sprinklers" and "Sprinkler"
+                    or group == "gliders" and "Parachute"
+                    or group == "planters" and "Eggs" or "Accessory"
+                return {Category = category, Type = item, Amount = category == "Eggs" and 1 or nil}, names
+            end
+        end
+    end
+
+    function builder:Complete(step, data, bees)
+        if step.Kind == "Bees" then return bees >= math.clamp(tonumber(step.Count) or 25, 1, 50) end
+        local package, family = self:Package(step.Item)
+        if not package then return false end
+        if package.Category == "Eggs" then
+            local totals = data.Totals or {}
+            return ((data.Eggs or {})[step.Item] or 0) > 0
+                or (((totals.Purchases or {}).Eggs or {})[step.Item] or 0) > 0
+                or ((totals.EggsReceived or {})[step.Item] or 0) > 0
+        end
+        local key = package.Category == "Accessory" and "Accessories" or package.Category .. "s"
+        local desired = table.find(family, step.Item)
+        for _, name in pairs(data[key] or {}) do
+            local owned = table.find(family, name)
+            if owned and owned >= desired then return true end
+        end
+        return false
+    end
+
+    function builder:Route(progression)
+        local config = self:Config()
+        if not config.enabled then self.farmField = nil; return cfg.toys.route or progression.default end
+        local data = gameApi:Cache()
+        local bees = 0
+        for _, column in pairs(data.Honeycomb or {}) do for _ in pairs(column) do bees += 1 end end
+        self.farmField = nil
+        for index, step in ipairs(config.steps) do
+            if step.Enabled ~= false and not self:Complete(step, data, bees) then
+                if self.activeStep ~= index then
+                    self.activeStep = index
+                    if self.Render then task.defer(self.Render) end
+                end
+                self:Status("Step " .. index .. " · " .. (step.Kind == "Bees" and ("Reach " .. tostring(step.Count) .. " bees") or tostring(step.Item)))
+                if step.Kind == "Bees" then return {{Type = "Bees", Data = math.clamp(tonumber(step.Count) or 25, 1, 50)}} end
+                return {
+                    {Type = "Bees", Data = bees},
+                    {Type = "Purchase", Data = {step.Item}, Craft = step.Craft == true, BlenderTickets = step.Tickets == true},
+                }
+            end
+        end
+        if self.activeStep then
+            self.activeStep = nil
+            if self.Render then task.defer(self.Render) end
+        end
+        self:Status(#config.steps == 0 and "Add a gear or bee step to begin." or "Route complete.")
+        return {{Type = "Bees", Data = bees}}
+    end
+
+    function builder:Plan(item, amount, stock, visiting, depth)
+        if depth > 12 or visiting[item] then return {kind = "wait", item = item, count = amount} end
+        if fruitFields[item] then return {kind = "farm", item = item, count = amount} end
+        if not locations.blender[item] then return {kind = "wait", item = item, count = amount} end
+        local ok, recipe = pcall(secureCall, gameApi.Blender, item)
+        if not ok or type(recipe) ~= "table" or type(recipe.Ingredients) ~= "table" then
+            return {kind = "wait", item = item, count = amount}
+        end
+        visiting[item] = true
+        local missing = {}
+        for _, ingredient in ipairs(recipe.Ingredients) do
+            local needed = ingredient.Amount * amount
+            if ingredient.Category == "Eggs" then
+                local available = stock[ingredient.Type] or 0
+                stock[ingredient.Type] = math.max(0, available - needed)
+                if available < needed then
+                    table.insert(missing, self:Plan(ingredient.Type, needed - available, stock, visiting, depth + 1))
+                end
+            elseif not secureCall(gameApi.ItemPackages.PlayerHas, {
+                Category = ingredient.Category, Type = ingredient.Type, Amount = needed,
+            }, gameApi:Cache()) then
+                table.insert(missing, {kind = "wait", item = ingredient.Type or ingredient.Category, count = needed})
+            end
+        end
+        visiting[item] = nil
+        if #missing == 0 then return {kind = "craft", item = item, count = amount} end
+        for _, action in ipairs(missing) do if action.kind == "craft" then return action end end
+        for _, action in ipairs(missing) do if action.kind == "farm" then return action end end
+        return missing[1]
+    end
+
+    function builder:CraftMissing(item, amount, tickets, label)
+        local data = gameApi:Cache()
+        if data.BlenderState then
+            self.farmField = nil
+            self:Status("Blender · " .. tostring(data.BlenderState.Recipe))
+            useBlender(data.BlenderState.Recipe, data.BlenderState.Count, tickets, label .. ":")
+            return
+        end
+        local stock = {}
+        for name, count in pairs(data.Eggs or {}) do stock[name] = count end
+        local action = self:Plan(item, math.max(1, math.ceil(amount)), stock, {}, 0)
+        if action.kind == "craft" then
+            self.farmField = nil
+            self:Status("Crafting " .. action.count .. " " .. action.item .. " for " .. label)
+            useBlender(action.item, action.count, tickets, label .. ":")
+        elseif action.kind == "farm" then
+            for _, field in ipairs(fruitFields[action.item]) do
+                if availableFields[field] then self.farmField = field; break end
+            end
+            self:Status(self.farmField and ("Farming " .. self.farmField .. " · need " .. action.count .. " " .. action.item)
+                or ("Unlock a field for " .. action.item))
+        else
+            self.farmField = nil
+            self:Status("Waiting for " .. action.count .. " " .. tostring(action.item) .. " for " .. label)
+        end
+    end
+
+    function builder:CraftQueue(queue)
+        local data = gameApi:Cache()
+        local chosen, best = nil, 0
+        for _, target in ipairs(queue) do
+            local amount = math.max(0, target.Cost.Amount - ((data.Eggs or {})[target.Cost.Type] or 0))
+            if amount > 0 then
+                local stock = {}
+                for name, count in pairs(data.Eggs or {}) do stock[name] = count end
+                local plan = self:Plan(target.Cost.Type, amount, stock, {}, 0)
+                local score = plan.kind == "craft" and 3 or plan.kind == "farm" and 2 or 1
+                if score > best then chosen, best = target, score end
+            end
+        end
+        if chosen then
+            self:CraftMissing(chosen.Cost.Type, chosen.Cost.Amount - ((data.Eggs or {})[chosen.Cost.Type] or 0), chosen.Tickets, chosen.Item)
+        end
+    end
+
+    function remoteData:Route()
+        return builder:Route(self)
+    end
+end
 
 -- Progression policy: no game actions in this block.
 do
@@ -66436,7 +66636,8 @@ end
 				end
 			end
 
-			setField(autofarm.field1)
+            local ingredientField = cfg.toys.prog and state.routeBuilder and state.routeBuilder.farmField
+			setField(ingredientField and availableFields[ingredientField] and ingredientField or autofarm.field1)
 			local options = { blooms = autofarm.farmblooms }
 
 			if not cfg.misc.follow or cfg.misc.follow == "None" then
@@ -66737,8 +66938,10 @@ end
 				killStumpSnail(true)
 			end
 
-			reportStatus(1, currentFieldName)
-			if not (state.hiveProgression and state.hiveProgression.hiveWork) then goToField() end
+            local ingredientField = cfg.toys.prog and state.routeBuilder and state.routeBuilder.farmField
+            if ingredientField and availableFields[ingredientField] then setField(ingredientField) end
+            reportStatus(1, currentFieldName)
+            if not (state.hiveProgression and state.hiveProgression.hiveWork) then goToField() end
 
 			if currentFieldName ~= "Mountain Top Field" or not tracked.mondo then
 				if cfg.combat.avoidmobs then
@@ -68931,11 +69134,225 @@ which bees and get all 3 targets if
 				end, "toys", "hiddenstickers", { Tween = true })
 			end
 
+do
+    local builder = state.routeBuilder
+    local folder = controls.progression.AddFolder("Route Builder")
+    controls["Auto Progression"] = folder.AddSwitch("Auto Progression", nil, "toys", "prog")
+    local anchor = folder.AddLabel("")
+    local host = Instance.new("Frame")
+    host.Name = "ProgressionRouteBuilder"
+    host.BackgroundTransparency = 1
+    host.Size = UDim2.new(1, 0, 0, 625)
+    host.Parent = anchor.Parent
+    anchor:Destroy()
+    local ink = Color3.fromRGB(231, 236, 244)
+    local muted = Color3.fromRGB(161, 174, 192)
+    local panel = Color3.fromRGB(28, 34, 46)
+    local accent = Color3.fromRGB(85, 184, 156)
+
+    local function text(parent, value, x, y, width, height)
+        local label = Instance.new("TextLabel")
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 12
+        label.TextColor3 = ink
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.TextYAlignment = Enum.TextYAlignment.Center
+        label.TextWrapped = true
+        label.Text = value
+        label.Position = UDim2.fromOffset(x, y)
+        label.Size = UDim2.new(width, -x, 0, height)
+        label.Parent = parent
+        return label
+    end
+    local function rounded(object)
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 6)
+        corner.Parent = object
+    end
+    local function button(parent, value, position, size, callback)
+        local control = Instance.new("TextButton")
+        control.Position, control.Size = position, size
+        control.BackgroundColor3 = panel
+        control.TextColor3 = ink
+        control.Font = Enum.Font.Gotham
+        control.TextSize = 11
+        control.TextWrapped = true
+        control.Text = value
+        control.Parent = parent
+        rounded(control)
+        control.Activated:Connect(callback)
+        return control
+    end
+    local function input(parent, placeholder, value, position, size, callback)
+        local box = Instance.new("TextBox")
+        box.Position, box.Size = position, size
+        box.BackgroundColor3 = panel
+        box.TextColor3 = ink
+        box.PlaceholderColor3 = muted
+        box.Font, box.TextSize = Enum.Font.Gotham, 12
+        box.ClearTextOnFocus = false
+        box.Text, box.PlaceholderText = value or "", placeholder
+        box.Parent = parent
+        rounded(box)
+        if callback then box.FocusLost:Connect(function() callback(box.Text) end) end
+        return box
+    end
+    local function viewport(y, height)
+        local frame = Instance.new("ScrollingFrame")
+        frame.Position = UDim2.fromOffset(0, y)
+        frame.Size = UDim2.new(1, 0, 0, height)
+        frame.BackgroundTransparency, frame.BorderSizePixel = 1, 0
+        frame.ScrollBarThickness = 3
+        frame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        frame.CanvasSize = UDim2.new()
+        frame.Parent = host
+        return frame
+    end
+
+    local config = builder:Config()
+    local redraw
+    local function changed()
+        remoteData.time = nil
+        builder.farmField = nil
+        saveConfig()
+        if redraw then redraw() end
+    end
+    local enable = button(host, "", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 30), function()
+        config = builder:Config()
+        config.enabled = not config.enabled
+        changed()
+    end)
+    builder.statusLabel = text(host, builder.status, 2, 36, 1, 35)
+    builder.statusLabel.TextColor3 = muted
+    text(host, "YOUR ROUTE", 2, 77, 1, 20)
+    local list = viewport(101, 235)
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 7)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = list
+    local empty = text(list, "Add gear below, or add a bee target. Steps run from top to bottom.", 6, 0, 1, 50)
+    local bees = input(host, "Bee target", "25", UDim2.fromOffset(0, 345), UDim2.new(0.4, -4, 0, 30))
+    button(host, "+ Bee step", UDim2.new(0.4, 3, 0, 345), UDim2.new(0.6, -3, 0, 30), function()
+        local count = tonumber(bees.Text)
+        if not count then ui.Notify("Route Builder", "Enter a bee target from 1 to 50."); return end
+        table.insert(builder:Config().steps, {Kind = "Bees", Count = math.clamp(math.floor(count), 1, 50)})
+        changed()
+    end)
+    text(host, "ADD GEAR", 2, 382, 1, 20)
+    local search = input(host, "Search gear, tools or planters", "", UDim2.fromOffset(0, 406), UDim2.new(1, 0, 0, 30))
+    local catalog = viewport(443, 135)
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.new(0.5, -5, 0, 38)
+    grid.CellPadding = UDim2.fromOffset(7, 7)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = catalog
+    local names = {}
+    for _, family in pairs(remoteData.items) do for _, name in ipairs(family) do table.insert(names, name) end end
+    table.sort(names)
+    local function drawCatalog()
+        for _, child in ipairs(catalog:GetChildren()) do if child:IsA("GuiObject") then child:Destroy() end end
+        local query = string.lower(search.Text)
+        for index, name in ipairs(names) do
+            if query == "" or string.find(string.lower(name), query, 1, true) then
+                local tile = button(catalog, "+ " .. name, UDim2.new(), UDim2.new(), function()
+                    table.insert(builder:Config().steps, {Kind = "Gear", Item = name, Craft = false, Tickets = false})
+                    changed()
+                end)
+                tile.LayoutOrder = index
+            end
+        end
+    end
+    search:GetPropertyChangedSignal("Text"):Connect(drawCatalog)
+    button(host, "Export route", UDim2.fromOffset(0, 590), UDim2.new(0.5, -4, 0, 28), function()
+        setclipboard(HttpService:JSONEncode({Version = 2, Builder = builder:Config()}))
+        ui.Notify("Route Builder", "Route copied. Import Route accepts this export.")
+    end)
+    button(host, "Copy existing route", UDim2.new(0.5, 3, 0, 590), UDim2.new(0.5, -3, 0, 28), function()
+        local steps = builder:Config().steps
+        for _, row in ipairs(cfg.toys.route or remoteData.default) do
+            if row.Type == "Bees" then
+                table.insert(steps, {Kind = "Bees", Count = math.clamp(tonumber(row.Data) or 25, 1, 50)})
+            elseif row.Type == "Purchase" then
+                for _, name in ipairs(type(row.Data) == "table" and row.Data or {row.Data}) do
+                    if builder:Package(name) then table.insert(steps, {Kind = "Gear", Item = name, Craft = row.Craft == true, Tickets = row.BlenderTickets == true}) end
+                end
+            end
+        end
+        changed()
+    end)
+
+    redraw = function()
+        config = builder:Config()
+        enable.Text = (config.enabled and "[x] " or "[ ] ") .. "Use this ordered route"
+        enable.BackgroundColor3 = config.enabled and Color3.fromRGB(35, 84, 73) or panel
+        for _, child in ipairs(list:GetChildren()) do if child:IsA("Frame") then child:Destroy() end end
+        empty.Visible = #config.steps == 0
+        local data = gameApi:Cache()
+        local count = 0
+        for _, column in pairs(data.Honeycomb or {}) do for _ in pairs(column) do count += 1 end end
+        for index, step in ipairs(config.steps) do
+            local card = Instance.new("Frame")
+            card.Name, card.LayoutOrder = "RouteStep", index
+            card.Size = UDim2.new(1, -5, 0, step.Kind == "Gear" and 92 or 72)
+            card.BackgroundColor3 = panel
+            card.Parent = list
+            rounded(card)
+            local done = builder:Complete(step, data, count)
+            local title = text(card, string.format("%02d   %s", index, step.Kind == "Bees" and ("Reach " .. step.Count .. " bees") or step.Item), 9, 5, 1, 23)
+            title.Size = UDim2.new(1, -94, 0, 25)
+            title.TextColor3 = done and accent or ink
+            local function swap(offset)
+                local destination = index + offset
+                if destination >= 1 and destination <= #config.steps then
+                    config.steps[index], config.steps[destination] = config.steps[destination], config.steps[index]
+                    changed()
+                end
+            end
+            button(card, "Up", UDim2.new(1, -81, 0, 6), UDim2.fromOffset(24, 23), function() swap(-1) end)
+            button(card, "Dn", UDim2.new(1, -55, 0, 6), UDim2.fromOffset(24, 23), function() swap(1) end)
+            button(card, "X", UDim2.new(1, -29, 0, 6), UDim2.fromOffset(23, 23), function() table.remove(config.steps, index); changed() end)
+            button(card, (step.Enabled ~= false and "[x] " or "[ ] ") .. (done and "Owned / reached" or "Enabled"), UDim2.fromOffset(8, 35), UDim2.new(0.55, -12, 0, 24), function()
+                step.Enabled = step.Enabled == false
+                changed()
+            end)
+            if step.Kind == "Gear" then
+                button(card, (step.Craft and "[x] " or "[ ] ") .. "Craft", UDim2.fromOffset(8, 63), UDim2.new(0.5, -12, 0, 23), function() step.Craft = not step.Craft; changed() end)
+                local ticket = button(card, (step.Tickets and "[x] " or "[ ] ") .. "Tickets", UDim2.new(0.5, 0, 0, 63), UDim2.new(0.5, -8, 0, 23), function()
+                    step.Tickets = not step.Tickets
+                    if step.Tickets then step.Craft = true end
+                    changed()
+                end)
+                ticket.TextColor3 = step.Craft and ink or muted
+            else
+                input(card, "Bees", tostring(step.Count), UDim2.new(0.6, 0, 0, 35), UDim2.new(0.4, -8, 0, 24), function(value)
+                    local number = tonumber(value)
+                    if number then step.Count = math.clamp(math.floor(number), 1, 50); changed() end
+                end)
+            end
+        end
+        folder.Refresh()
+    end
+    builder.Render = redraw
+    folder.AddTextBox("Paste exported route", function(value)
+        local ok, decoded = pcall(HttpService.JSONDecode, HttpService, value)
+        if not ok or type(decoded) ~= "table" or decoded.Version ~= 2 then
+            ui.Notify("Route Builder", "Paste a route exported by Route Builder.")
+            return
+        end
+        local accepted, message = builder:Import(decoded.Builder)
+        ui.Notify("Route Builder", accepted and "Route imported." or message)
+    end, nil, nil, {Clear = true, Size = 220})
+    drawCatalog()
+    redraw()
+    folder.Toggle(true, true)
+end
+
 			local Progression = toys.AddFolder("Progression")
 			Progression.AddLabel("Default route is blue.")
 			controls["Next Item"] = Progression.AddLabel("Next item: ?")
 			controls["Hive Slot"] = Progression.AddLabel("Next hive slot: 0?")
-			controls["Auto Progression"] = Progression.AddSwitch("Auto Progression", nil, "toys", "prog")
+
 			Progression.AddSwitch("Show Blender Messages", nil, "toys", "progblender")
 
 			Progression.AddTextBox("Import Route", function(routeText)
@@ -68950,8 +69367,13 @@ which bees and get all 3 targets if
 						return
 					end
 
-					remoteData.time = nil
-					ui.Notify("Auto Progression", "Route imported")
+                    if route.Version == 2 then
+                        local accepted, message = state.routeBuilder:Import(route.Builder)
+                        ui.Notify("Auto Progression", accepted and "Route imported" or message)
+                        return
+                    end
+                    remoteData.time = nil
+                    ui.Notify("Auto Progression", "Route imported")
 					cfg.toys.route = route
 					saveConfig()
 				end
