@@ -65217,6 +65217,7 @@ end
         end,
 
 		Handle = function(progression)
+            if state.stop or not cfg.toys.prog or not state.hive or not state.hive:FindFirstChild("Cells") then return end
 			if progression.time then
 				local time = progression.time
 				if os.clock() - time < 3 then
@@ -65226,6 +65227,7 @@ end
 
 			progression.time = os.clock()
 			local playerData = gameApi:Cache()
+            if type(playerData) ~= "table" or type(playerData.Honeycomb) ~= "table" then return end
 			local honeycomb = playerData.Honeycomb or {}
 			local cellCount = 0
 			local data = nil
@@ -65260,7 +65262,9 @@ end
 					end
 				end
 
-				if not hasEmptyCell and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
+				if hasEmptyCell then progression.slotUnlockUntil = nil end
+                if not hasEmptyCell and progression.slotUnlockUntil and os.clock() < progression.slotUnlockUntil then return end
+                if not hasEmptyCell and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
 					local slotPackage = { Category = "HiveSlot", Amount = 1 }
 					local amount = secureCall(gameApi.ItemPackages.GetCost, slotPackage, playerData).Amount
 
@@ -65274,6 +65278,7 @@ end
 						task.wait(0.25)
 
 						if progression:Purchase(slotPackage) then
+                            progression.slotUnlockUntil = os.clock() + 10
 							progression.time = nil
 							gameApi:CacheUpdate()
 							return
@@ -65302,7 +65307,7 @@ end
 				end
 
 				if hasEmptyCell then
-					if not inventory:Has({ ["Basic Egg"] = 1 }) then
+					if (playerData.Eggs.Basic or 0) < 1 then
 						local eggPackage = { Category = "Eggs", Type = "Basic", Amount = 1 }
 
 						if gameApi:CanBuy(playerData, nil, eggPackage) then
@@ -65330,7 +65335,7 @@ end
 							continue
 						end
 
-						for _, trait in ipairs(beeData.Traits) do
+						for _, trait in ipairs(beeData.Traits or {}) do
 							if trait == "Gifted" then
 								isGifted = true
 								break
@@ -65370,9 +65375,16 @@ end
 			end
 
 			local gooBadgeUnlocked = state.bees >= 15 and playerData.Badges and playerData.Badges.Goo and playerData.Badges.Goo >= 2
-			local badgeGateOpen = state.bees >= 15 and not workspace.Gates["Badge Build Gate"].Door.CanCollide
-			local masterRoomOpen = state.bees >= 15 and not workspace.Gates["Master Room Gate"].Door.CanCollide
-			local dapperShopOpen = state.bees >= 10 and not workspace.Gates["Dapper Shop"].Door.CanCollide
+			local function gateOpen(name, minimum)
+                if state.bees < minimum then return false end
+                local gates = workspace:FindFirstChild("Gates")
+                local gate = gates and gates:FindFirstChild(name)
+                local door = gate and gate:FindFirstChild("Door")
+                return door and door:IsA("BasePart") and not door.CanCollide or false
+            end
+            local badgeGateOpen = gateOpen("Badge Build Gate", 15)
+            local masterRoomOpen = gateOpen("Master Room Gate", 15)
+            local dapperShopOpen = gateOpen("Dapper Shop", 10)
 			local ipairs_2 = ipairs
 			local route2 = cfg.toys.route or progression.default
 
@@ -65405,9 +65417,7 @@ end
 								end
 							end
 
-							if alreadyDelivered then
-
-							end
+							if alreadyDelivered then continue end
 							local dialog = gameGui.Dialog
 							local OnettWithStickers
 
@@ -65519,8 +65529,7 @@ end
 
 							if not itemList then
 								logger.warn("Unknown progression item:", nextItem)
-								controls["Auto Progression"].Set(false)
-								error("return", 0)
+								continue
 							end
 
 							local itemIndex = table.find(itemList, nextItem)
@@ -65627,8 +65636,8 @@ end
 									end
 
 									task.wait(0.25)
-									gameApi:Event("ItemPackageEvent", "Purchase", itemPackage)
-									playerData = gameApi:CacheUpdate()
+									if not progression:Purchase(itemPackage) then return end
+                                    playerData = gameApi:Cache()
 
 									if name == "DapperPlanterShop" then
 										inventory.planters = nil
@@ -66076,6 +66085,13 @@ do
    self.pendingPurchase=nil
    return false
   end
+  pending.expires = pending.expires or os.clock() + 30
+  if os.clock() >= pending.expires then
+   self.pendingPurchase = nil
+   self.nextPurchase = os.clock() + 10
+   self:Status("Purchase was not confirmed; returning to farming before retry")
+   return false
+  end
   self:Status("Waiting for "..pending.item.." purchase confirmation; no repeat purchase")
   return true
  end
@@ -66098,7 +66114,7 @@ do
   local price=quote(amount)
   if state.stop or cfg.rbc.enabled or not price or price>localPlayer.CoreStats.Honey.Value then return false end
   local before=(gameApi:Cache("Eggs") or {})[item] or 0
-  self.pendingPurchase={item=item,before=before}
+  self.pendingPurchase={item=item,before=before,expires=os.clock()+30}
   self.nextPurchase=os.clock()+10
   local ok,result=pcall(function() return gameApi:Event("ItemPackageEvent","Purchase",{Category="Eggs",Type=item,Amount=amount}) end)
   if ok and result==false then
@@ -66374,14 +66390,13 @@ end
 				farmSprouts()
 			end
 
+            if toys.prog then remoteData:Handle() end
+
 			local interrupt = toys.interrupt or state.conversions >= toys.conversions
 			local intwhitelist = toys.intwhitelist
 
 			if not interrupt and not intwhitelist then
 				if toys.enabled then
-					if toys.prog then
-						remoteData:Handle()
-					end
 
 					if toys.wealthclock then
 						toyUse:Do("Wealth Clock")
@@ -66392,9 +66407,7 @@ end
 					v128()
 				end
 
-				if not (not toys.enabled or not toys.prog) then
-					remoteData:Handle()
-				end
+
 
 				if not (not cfg.planters.enabled or not interrupt and not intwhitelist.Planters) then
 					planterRewards()
