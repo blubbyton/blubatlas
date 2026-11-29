@@ -66268,7 +66268,7 @@ do
                 if counts[candidate] >= bees * 0.6 then color = candidate end
             end
         end
-        local mask = color == "Blue" and "Bubble Mask" or color == "Red" and "Fire Mask" or "Honey Mask"
+        local mask = color == "Red" and "Fire Mask" or "Bubble Mask"
         local finalMask = color == "Blue" and "Diamond Mask" or color == "Red" and "Demon Mask" or "Gummy Mask"
         local stages = {
             {bees = 5, gear = {"Backpack", "Magnet", "Belt Pocket", "Basic Boots"}},
@@ -66276,7 +66276,7 @@ do
             {bees = 15, gear = {"Port-O-Hive", "Electro-Magnet", "Honey Dipper", "Hiking Boots", "Belt Bag", "Basic Sprinkler", "Parachute"}},
             {bees = 25, gear = {"Beekeeper's Mask", "Beekeeper's Boots", "Mondo Belt Bag", "Silver Soakers", "Glider"}},
             {bees = 30, gear = {"Porcelain Dipper", "Porcelain Port-O-Hive", "Elite Blue Guard", "Elite Red Guard", mask}},
-            {bees = 35, gear = {"Honeycomb Belt", "Golden Gushers", "Cobalt Guard", "Crimson Guard", "Petal Belt", "Petal Wand"}},
+            {bees = 35, gear = {"Honeycomb Belt", "Golden Gushers", "Cobalt Guard", "Crimson Guard", "Petal Belt"}},
             {bees = 40, gear = {finalMask, "Diamond Drenchers", "Coconut Canister", "Coconut Clogs"}},
             {bees = 45, gear = {"The Supreme Saturator", "Gummy Boots", "Coconut Belt"}},
             {bees = 50, gear = color == "Blue" and {"Tide Popper"} or color == "Red" and {"Dark Scythe"}
