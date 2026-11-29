@@ -52069,25 +52069,50 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			return true
 		end
 
-		local function collectToken(token)
-			if tracked.tokenlink[token] and not state.rbcCombat:LinkAllowed(token) then return false end
-			getHumanoid():MoveTo(token.Position)
-			local deadline = os.clock() + 1 + distanceTo(token.Position, true) / getHumanoid().WalkSpeed
-			local now = os.clock()
 
-			while true do
-				if state.rbcCombat and state.rbcCombat:PetalTarget(state.rbcCombat.activeOptions or {}) then return true end
-				if not RunService.Heartbeat:Wait() or not ((token.Name == true or token.Parent) and not (distanceTo(token.Position) > 200)) then
-					return
-				elseif not (not (distanceTo(token.Position, true) < 4) and not (deadline < os.clock()) and not (os.clock() - now > 4)) then
-					break
-				end
-			end
-
-			tracked.tokenlink[token] = nil
-			tracked.tokens[token] = nil
-			return true
-		end
+        local tokenWalk
+        local function collectToken(token)
+            local combat = state.rbcCombat
+            if tracked.tokenlink[token] and not combat:LinkAllowed(token) then return false end
+            local point = token and (token.Name == true or token.Parent) and token.Position
+            local humanoid = getHumanoid()
+            local root = getRootPart()
+            if not point or not root or not humanoid or humanoid.Health <= 0 then
+                tokenWalk = nil
+                tracked.tokenlink[token], tracked.tokens[token] = nil, nil
+                return false
+            end
+            local now = os.clock()
+            local delta = point - root.Position
+            local distance = Vector3.new(delta.X, 0, delta.Z).Magnitude
+            if not tokenWalk or tokenWalk.token ~= token then
+                tokenWalk = {
+                    token = token,
+                    previous = root.Position,
+                    deadline = now + math.min(4, 1 + distance / math.max(1, humanoid.WalkSpeed)),
+                }
+            end
+            -- Check the swept path too, so a fast runner can pass a token between ticks.
+            local crossed = combat:SegmentDistance(point, tokenWalk.previous, root.Position) < 4
+                and math.abs(delta.Y) < 6
+            tokenWalk.previous = root.Position
+            if distance < 4 or crossed or now >= tokenWalk.deadline or delta.Magnitude > 200 then
+                tracked.tokenlink[token], tracked.tokens[token] = nil, nil
+                tokenWalk = nil
+                nextMoveTime = nil
+                return false
+            end
+            local goal = point
+            local options = combat.activeOptions or {}
+            -- Walk through the pickup instead of braking at its center.
+            if currentField and getFieldAt(point) == currentField and distance > 0 then
+                local ahead = point + Vector3.new(delta.X, 0, delta.Z).Unit * 4
+                local mobs = options.rbc and combat:Mobs(currentField, root.Position) or {}
+                if combat:Safe(ahead, root.Position, currentField, mobs, nil, options) then goal = ahead end
+            end
+            humanoid:MoveTo(goal)
+            return true
+        end
 
 		collectTarget = function(options)
 			state.rbcCombat.activeOptions = options
@@ -52097,16 +52122,21 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local smiley = state.smiley:Find(options)
 				if smiley and state.smiley:Step(options,smiley) then return true end
 			end
-			local targetObject = state.rbcCombat:SmartLink(options)
-			local targetKind = targetObject and "Token" or nil
-			if not targetObject then targetKind,targetObject=pickTarget(options) end
-			if targetKind and state.rbcCombat then
-				local point = targetObject and targetObject.Position
-				state.rbcCombat:SetIntent(targetKind, point, options)
-			end
-			if targetKind == "Token" then
-				return collectToken(targetObject)
-			end
+
+            local targetKind, targetObject
+            -- Drain nearby pickups in this tick and immediately issue the next movement.
+            for attempt = 1, 16 do
+                targetObject = state.rbcCombat:SmartLink(options)
+                targetKind = targetObject and "Token" or nil
+                if not targetObject then targetKind, targetObject = pickTarget(options) end
+                if targetKind then
+                    state.rbcCombat:SetIntent(targetKind, targetObject and targetObject.Position, options)
+                end
+                if targetKind ~= "Token" then break end
+                if collectToken(targetObject) then return true end
+                targetKind, targetObject = nil, nil
+            end
+            tokenWalk = nil
 
 			if targetKind == "Shower" then
 				return collectObject(targetObject, "showers", 5, true, nil, cfg.detected.fastshowertween)
@@ -53063,14 +53093,14 @@ local qolIcons = {
   if smiley and smiley.claimStarted and now-smiley.claimStarted<1.5 then return end
   if self.keepPosition and self:Flat(root.Position-self.keepPosition).Magnitude>0.6 then self.keepPosition=root.Position;self.keepTime=now;if not force then return end end
   if not self.keepPosition then self.keepPosition=root.Position;self.keepTime=now;if not force then return end end
-  if not force and now-(self.keepTime or now)<0.55 then return end
+  if not force and now-(self.keepTime or now)<0.12 then return end
   self.keepTime=now
    local point=self:MovingPoint(options)
    if not point then
     -- Always have somewhere to move: pick a random walkable direction.
     local angle=math.random()*math.pi*2
-    point=root+Vector3.new(math.cos(angle)*6,0,math.sin(angle)*6)
-    if getFieldAt(point)~=currentField then point=root end
+    point=root.Position+Vector3.new(math.cos(angle)*6,0,math.sin(angle)*6)
+    if getFieldAt(point)~=currentField or not self:Safe(point,root.Position,currentField,{},nil,options) then point=nil end
    end
    if point then
     nextMoveTime=nil;self:SetIntent("Recovering field movement",point,options)
@@ -53526,7 +53556,7 @@ end
 				state.rbcCombat:Release()
 			end
 
-			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock()) then
+			if not collectTarget(options) and not options.ignoreflower and (not nextMoveTime or nextMoveTime < os.clock() or distanceTo(getHumanoid().WalkToPoint, true) < math.max(4, getHumanoid().WalkSpeed * 0.15)) then
 				local target = randomFieldPosition(options)
 				if options.rbc then target = state.rbcCombat:FarmDestination(options, target) end
 				if cfg.rbc.viewmovementtrail then target = state.rbcCombat:NextFarmPoint(options, target) end
@@ -53539,7 +53569,7 @@ end
 
 					if distance > 5 then
 						local travelTime = distance / getHumanoid().WalkSpeed
-						nextMoveTime = os.clock() + (travelTime > 1 and 1 or travelTime)
+						nextMoveTime = os.clock() + math.max(0, math.min(1, travelTime) - 0.15)
 						state.rbcCombat.intent, state.rbcCombat.intentTime = "Farming flowers", os.clock()
 						getHumanoid():MoveTo(target)
 						if options.rbc then state.rbcCombat:DrawPath(getRootPart().Position, target) end
@@ -71338,11 +71368,11 @@ do
  end
  connections:Add("atlastraction",RunService.Heartbeat:Connect(function(dt)
   if state and cfg then
-   traction:Step(dt)
    if state.rbcCombat then
     local ok,err=pcall(function() state.rbcCombat:KeepMoving() end)
     if not ok and state.dev then state.dev:Record("Movement error",err) end
    end
+   traction:Step(dt)
   end
  end))
 end
