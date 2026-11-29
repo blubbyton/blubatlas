@@ -52413,34 +52413,56 @@ local qolIcons = {
 		return cost
 	end
 
-	function combat:Retreat(options)
-		if not options.rbc or not cfg.rbc.lowhealthretreat then return false end
-		local humanoid=getHumanoid()
-		if humanoid.Health<=0 or not humanoid.MaxHealth or humanoid.MaxHealth<=0
-			or humanoid.Health/humanoid.MaxHealth*100>(cfg.rbc.retreathealth or 35) then return false end
-		local root=getRootPart().Position
-		if getFieldAt(root)~=currentField then return false end
-		local mobs=self:Mobs(currentField,root)
-		if #mobs==0 then return false end
-		local function clearance(point)
-			local minimum=math.huge
-			for _, mob in ipairs(mobs) do minimum=math.min(minimum,self:Flat(point-mob.position).Magnitude-mob.radius) end
-			return minimum
-		end
-		local best,score=nil,clearance(root)
-		for i=0,15 do
-			local angle=i*math.pi/8
-			local point=root+Vector3.new(math.cos(angle)*10,0,math.sin(angle)*10)
-			local distance=clearance(point)
-			if distance>score+0.25 and self:Safe(point,root,currentField,mobs,nil,options) then best,score=point,distance end
-		end
-		if not best then return false end
-		self.driving,self.lastUpdate,self.planned=nil,nil,nil
-		nextMoveTime=nil
-		self:SetIntent("Low-health retreat",best)
-		humanoid:MoveTo(best)
-		return true
-	end
+    function combat:Retreat(options)
+        if not options.rbc or not cfg.rbc.lowhealthretreat then
+            self.retreatPlan = nil
+            return false
+        end
+        local humanoid = getHumanoid()
+        local rootPart = getRootPart()
+        if not humanoid or not rootPart or humanoid.Health <= 0 or not humanoid.MaxHealth or humanoid.MaxHealth <= 0
+            or humanoid.Health / humanoid.MaxHealth * 100 > (cfg.rbc.retreathealth or 35) then
+            self.retreatPlan = nil
+            return false
+        end
+        local root = rootPart.Position
+        if getFieldAt(root) ~= currentField then self.retreatPlan = nil; return false end
+        local now = os.clock()
+        local plan = self.retreatPlan
+        if plan and plan.field == currentField and now < plan.checkAt then
+            local inRange = not options.range or not options.origin or not plan.goal
+                or self:Flat(plan.goal - options.origin).Magnitude <= options.range
+            return inRange and plan.goal ~= nil and self:Flat(plan.goal - root).Magnitude > 2
+        end
+        plan = {field = currentField, checkAt = now + 0.2}
+        self.retreatPlan = plan
+        local mobs = self:Mobs(currentField, root)
+        if #mobs == 0 then return false end
+        local function clearance(point)
+            local minimum = math.huge
+            for _, mob in ipairs(mobs) do
+                minimum = math.min(minimum, self:Flat(point - mob.position).Magnitude - mob.radius)
+            end
+            return minimum
+        end
+        local best, score = nil, clearance(root)
+        for i = 0, 15 do
+            local angle = i * math.pi / 8
+            local point = root + Vector3.new(math.cos(angle) * 10, 0, math.sin(angle) * 10)
+            local distance = clearance(point)
+            if distance > score + 0.25 and self:Safe(point, root, currentField, mobs, nil, options) then
+                best, score = point, distance
+            end
+        end
+        if not best then return false end
+        plan.goal = best
+        self.driving, self.lastUpdate, self.planned = nil, nil, nil
+        self.motionUntil = now + 0.2
+        nextMoveTime = nil
+        self:SetIntent("Low-health retreat", best, options)
+        humanoid:MoveTo(best)
+        return true
+    end
 
  function combat:FieldTokenCount(field)
   local count=0
@@ -52983,6 +53005,85 @@ local qolIcons = {
   end
   return risk
  end
+    function combat:IndexFlower(part)
+        local index = self.flowerIndex
+        if not index or index.entries[part] or not part:IsA("BasePart") or part.Parent ~= index.folder then return end
+        local point = part.Position
+        local x, z = math.floor(point.X / 16), math.floor(point.Z / 16)
+        local key = x .. ":" .. z
+        local bucket = index.buckets[key]
+        if not bucket then bucket = {}; index.buckets[key] = bucket end
+        table.insert(bucket, part)
+        index.entries[part] = {key = key, slot = #bucket}
+    end
+
+    function combat:RemoveIndexedFlower(part)
+        local index = self.flowerIndex
+        local entry = index and index.entries[part]
+        if not entry then return end
+        local bucket = index.buckets[entry.key]
+        local last = bucket[#bucket]
+        bucket[entry.slot] = last
+        bucket[#bucket] = nil
+        if last ~= part then index.entries[last].slot = entry.slot end
+        index.entries[part] = nil
+        if #bucket == 0 then index.buckets[entry.key] = nil end
+        index.scores = {}
+    end
+
+    function combat:UpdateFlowerIndex()
+        if not cfg.autofarm.flowerhealth then return end
+        local folder = workspace:FindFirstChild("Flowers")
+        if not folder then return end
+        local index = self.flowerIndex
+        if not index or index.folder ~= folder then
+            index = {folder = folder, buckets = {}, entries = {}, pending = folder:GetChildren(), cursor = 1, scores = {}}
+            self.flowerIndex = index
+            connections:Cancel("flowerrouteadded")
+            connections:Cancel("flowerrouteremoved")
+            connections:Add("flowerrouteadded", folder.ChildAdded:Connect(function(part)
+                self:IndexFlower(part)
+                index.scores = {}
+            end))
+            connections:Add("flowerrouteremoved", folder.ChildRemoved:Connect(function(part) self:RemoveIndexedFlower(part) end))
+        end
+        if not index.pending then return end
+        -- Spread the one-time map build across frames instead of blocking a frame on all flowers.
+        local stop = math.min(#index.pending, index.cursor + 255)
+        local deadline = os.clock() + 0.0015
+        for i = index.cursor, stop do
+            self:IndexFlower(index.pending[i])
+            index.cursor = i + 1
+            if i % 16 == 0 and os.clock() >= deadline then break end
+        end
+        if index.cursor > #index.pending then index.pending = nil; index.ready = true end
+    end
+
+    function combat:NearbyFlowerCount(point)
+        local index = self.flowerIndex
+        if not cfg.autofarm.flowerhealth or not index or not index.ready
+            or index.folder.Parent ~= workspace then return 0 end
+        local radius = math.clamp(tonumber(cfg.autofarm.flowerhealthradius) or 30, 10, 60)
+        local now = os.clock()
+        if now >= (index.expires or 0) then index.scores = {}; index.expires = now + 0.25 end
+        local key = math.floor(point.X / 2) .. ":" .. math.floor(point.Z / 2) .. ":" .. math.floor(point.Y / 2) .. ":" .. radius
+        if index.scores[key] ~= nil then return index.scores[key] end
+        local count, squaredRadius = 0, radius * radius
+        for x = math.floor((point.X - radius) / 16), math.floor((point.X + radius) / 16) do
+            for z = math.floor((point.Z - radius) / 16), math.floor((point.Z + radius) / 16) do
+                for _, part in ipairs(index.buckets[x .. ":" .. z] or {}) do
+                    if part.Parent == index.folder then
+                        local position = part.Position
+                        local dx, dy, dz = position.X - point.X, position.Y - point.Y, position.Z - point.Z
+                        if dx * dx + dy * dy + dz * dz < squaredRadius then count += 1 end
+                    end
+                end
+            end
+        end
+        index.scores[key] = count
+        return count
+    end
+
  function combat:MovingPoint(options,desired,ignoredMob)
   local root=getRootPart().Position
   local all=options.rbc and self:Mobs(currentField,root) or {};local mobs={}
@@ -52991,7 +53092,8 @@ local qolIcons = {
   local candidates={}
   if desired and self:Flat(desired-root).Magnitude>2 then table.insert(candidates,desired) end
   for i=0,15 do
-   for i=0,15 do local angle=i*math.pi/8;table.insert(candidates,root+Vector3.new(math.cos(angle)*12,0,math.sin(angle)*12)) end
+   local angle=i*math.pi/8
+   table.insert(candidates,root+Vector3.new(math.cos(angle)*12,0,math.sin(angle)*12))
   end
   for _,point in ipairs(candidates) do
    if getFieldAt(point)==currentField and (not options.range or not options.origin or self:Flat(point-options.origin).Magnitude<=options.range) then
@@ -52999,7 +53101,7 @@ local qolIcons = {
     if desired then score+=self:Flat(point-desired).Magnitude*0.3 end
     for _,mob in ipairs(mobs) do score+=math.max(0,mob.radius+3-self:Flat(point-mob.position).Magnitude)*10 end
     -- Prefer areas with more flowers (healthier farming spots).
-     local flowerCount=0;if cfg.autofarm.flowerhealth then local Flowers=workspace:FindFirstChild("Flowers");if Flowers then for _,f in ipairs(Flowers:GetChildren()) do if f:IsA("BasePart") and (f.Position-point).Magnitude<(cfg.autofarm.flowerhealthradius or 30) then flowerCount+=1 end end end end
+     local flowerCount = self:NearbyFlowerCount(point)
     score -= flowerCount*0.5
     if self:Safe(point,root,currentField,mobs,nil,options) then
      if not bestScore or score<bestScore then best,bestScore=point,score end
@@ -71938,6 +72040,7 @@ do
  connections:Add("atlastraction",RunService.Heartbeat:Connect(function(dt)
   if state and cfg then
    if state.rbcCombat then
+    state.rbcCombat:UpdateFlowerIndex()
     local ok,err=pcall(function() state.rbcCombat:KeepMoving() end)
     if not ok and state.dev then state.dev:Record("Movement error",err) end
    end
