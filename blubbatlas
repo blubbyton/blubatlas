@@ -176,7 +176,7 @@ end
 local cfg = {
  dev={showpanel=false},
  progression={
-  amuletprogression=true,amuletant=true,amuletmoon=true,amuletstar=true,
+  amuletprogression=false,amuletant=false,amuletmoon=false,amuletstar=false,
   ssa=false,prefercolor=false,color="Blue",keepblue=true,
   giftedcounts={},ungiftedcounts={},giftedtype="Frosty",ungiftedtype="Frosty",giftedcount=1,ungiftedcount=4,
   jellybudget=100,jellyreserve=100,selectedcell="",targettype="Frosty",targetstatus="Gifted",
@@ -66492,7 +66492,7 @@ do
         if not toys then return nil end
         local rank = self:Sync(data)
         local ledger = self:Ledger()
-        if config.amuletstar ~= false then
+        if config.amuletstar == true then
             for i = rank + 1, #tiers do
                 local tier = tiers[i]
                 if not ledger.star[tier] then
@@ -66503,12 +66503,12 @@ do
                 end
             end
         end
-        if config.amuletmoon ~= false and not owned.Moon then
+        if config.amuletmoon == true and not owned.Moon then
             local name = "Moon Amulet Generator"
             local toy = toys:FindFirstChild(name)
             if self:Ready(toy, data) then return {kind = "Moon", expected = "Moon Amulet", toy = toy, name = name} end
         end
-        if config.amuletant ~= false and bees >= 20 and not owned.Ant then
+        if config.amuletant == true and bees >= 20 and not owned.Ant then
             local toy = toys:FindFirstChild("Ant Challenge")
             local busy = toy and toy:FindFirstChild("Busy")
             if (not busy or not busy.Value) and self:Ready(toy, data) then
@@ -66518,7 +66518,7 @@ do
     end
 
     function progression:TryAccept()
-        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression == false then return false end
+        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression ~= true then return false end
         local pending = self:Ledger().pending
         local popup = gameGui:FindFirstChild("RewardsPopUp")
         local frame = popup and popup:FindFirstChild("AmuletFrame")
@@ -66542,7 +66542,7 @@ do
     end
 
     function progression:Step()
-        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression == false or cfg.rbc.enabled
+        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression ~= true or cfg.rbc.enabled
             or state.fasttween or self.busy or state.hiveProgression and state.hiveProgression.busy then return false end
         if threads:Get("Auto Star Amulet") or threads:Get("Auto Moon Amulet") then return false end
         if self:TryAccept() then return true end
