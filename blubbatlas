@@ -63794,16 +63794,16 @@ do
     local shop = {}
     state.rbcDriveShop = shop
 
+    function shop:IsSelected(color)
+        return type(cfg.rbc.buydrives) == "table" and cfg.rbc.buydrives[color] == true
+    end
+
     function shop:Choose(data, excluded)
-        local selected = cfg.rbc.buydrives or {}
-        if not next(selected) and cfg.rbc.driveruns then
-            selected = {Blue = true, Red = true, White = true, Glitched = true}
-        end
         local ok, types = pcall(secureCall, gameApi.EggTypes)
         types = ok and type(types) == "table" and types or {}
         local best
         for _, color in ipairs({"Glitched", "Blue", "Red", "White"}) do
-            if selected[color] == true and not excluded[color] then
+            if self:IsSelected(color) and not excluded[color] then
                 local item = color .. "Drive"
                 local count = (data.Eggs or {})[item] or 0
                 local capacity = types[item] and tonumber(types[item].Capacity) or 5
@@ -63852,6 +63852,7 @@ do
             local destination = display.Position
             if distanceTo(destination) > 12 then goTo(destination, "Drive Shop") end
             if state.stop or not cfg.rbc.enabled then return end
+            if not self:IsSelected(best.color) then continue end
             if distanceTo(destination) > 10 then walkTo(destination, 2, 8) end
             if distanceTo(destination) > 16 then
                 self.retryAt = os.clock() + 5
@@ -63862,14 +63863,17 @@ do
             data = gameApi:Cache()
             -- Requote at the shop, because spending and prices can change during travel.
             local priced, affordable = pcall(gameApi.CanBuy, gameApi, data, nil, best.package)
-            if not priced or not affordable then
+            if not self:IsSelected(best.color) or not priced or not affordable then
                 excluded[best.color] = true
                 continue
             end
             local before = (data.Eggs or {})[best.item] or 0
             self.pending = {item = best.item, before = before, deadline = os.clock() + 20}
             logger.log("Buying", best.color, "Drive")
-            local ok, result = pcall(function() return gameApi:Event("ItemPackageEvent", "Purchase", best.package) end)
+            local ok, result = pcall(function()
+                if not self:IsSelected(best.color) then return false end
+                return gameApi:Event("ItemPackageEvent", "Purchase", best.package)
+            end)
             if ok and result == false then
                 self.pending = nil
                 excluded[best.color] = true
@@ -70397,7 +70401,6 @@ end
 				rbcOptFolder.AddSwitch("If Struggling", nil, "rbc", "struggling")
 				rbcOptFolder.AddSwitch("Drive Runs", function(enabled)
 					if enabled then
-						cfg.rbc.buydrives = { Blue = true, Red = true, White = true, Glitched = true }
 						cfg.rbc.usedrives = { Blue = true, Red = true, White = true, Glitched = true }
 						cfg.rbc.maxround = 25
 						cfg.rbc.usedrivesonrounds = "1,2,3,4,5"
