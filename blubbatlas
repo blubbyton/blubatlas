@@ -65255,8 +65255,7 @@ end
 				end
 			end
 
-			if cellCount < (data or 50) then
-				for i = 1, 5 do
+            for i = 1, 5 do
 					if not hasEmptyCell then
 						for i2 = 1, 10 do
 							local hiveCell = state.hive.Cells["C" .. i .. "," .. i2]
@@ -65268,9 +65267,10 @@ end
 					end
 				end
 
+            if hasEmptyCell or cellCount < (data or 50) then
 				if hasEmptyCell then progression.slotUnlockUntil = nil end
                 if not hasEmptyCell and progression.slotUnlockUntil and os.clock() < progression.slotUnlockUntil then return end
-                if not hasEmptyCell and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
+                if not hasEmptyCell and cellCount < (data or 50) and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
 					local slotPackage = { Category = "HiveSlot", Amount = 1 }
 					local amount = secureCall(gameApi.ItemPackages.GetCost, slotPackage, playerData).Amount
 
@@ -65324,7 +65324,8 @@ end
 							if progression:Purchase(eggPackage) then
 								progression.time = nil
 								inventory.time["Basic Egg"] = nil
-								gameApi:CacheUpdate()
+                                gameApi:CacheUpdate()
+                                progression:HatchEgg(gameApi:Cache("Honeycomb"), "Basic")
 								return
 							end
 						end
@@ -65946,11 +65947,82 @@ do
         end
         local key = package.Category == "Accessory" and "Accessories" or package.Category .. "s"
         local desired = table.find(family, step.Item)
+        local coloredGear = {
+            ["Looker Guard"] = "Left", ["Blue Guard"] = "Left", ["Elite Blue Guard"] = "Left", ["Bucko Guard"] = "Left", ["Cobalt Guard"] = "Left",
+            ["Brave Guard"] = "Right", ["Red Guard"] = "Right", ["Elite Red Guard"] = "Right", ["Riley Guard"] = "Right", ["Crimson Guard"] = "Right",
+            ["Bubble Mask"] = "Blue", ["Diamond Mask"] = "Blue", ["Fire Mask"] = "Red", ["Demon Mask"] = "Red",
+            ["Honey Mask"] = "White", ["Gummy Mask"] = "White",
+        }
+        local endgame = { ["Tide Popper"] = true, ["Dark Scythe"] = true, Gummyballer = true }
         for _, name in pairs(data[key] or {}) do
             local owned = table.find(family, name)
-            if owned and owned >= desired then return true end
+            local sameLane = not coloredGear[step.Item] or coloredGear[name] == coloredGear[step.Item]
+            local sameTool = not endgame[step.Item] or name == step.Item
+            if owned and owned >= desired and sameLane and sameTool then return true end
         end
         return false
+    end
+
+    function builder:DetectRoute()
+        local data = gameApi:Cache()
+        if type(data) ~= "table" or type(data.Honeycomb) ~= "table" then
+            return false, "Hive data is not available yet."
+        end
+        local counts = {Blue = 0, Red = 0, White = 0}
+        local bees = 0
+        local colors = state.hiveProgression and state.hiveProgression.colors or {}
+        for _, column in pairs(data.Honeycomb) do
+            for _, bee in pairs(column) do
+                bees += 1
+                local color = colors[bee.Type] or "White"
+                counts[color] += 1
+            end
+        end
+        local color = "Mixed"
+        if cfg.progression and cfg.progression.prefercolor then
+            color = cfg.progression.color
+        elseif bees >= 25 then
+            for _, candidate in ipairs({"Blue", "Red"}) do
+                if counts[candidate] >= bees * 0.6 then color = candidate end
+            end
+        end
+        local mask = color == "Blue" and "Bubble Mask" or color == "Red" and "Fire Mask" or "Honey Mask"
+        local finalMask = color == "Blue" and "Diamond Mask" or color == "Red" and "Demon Mask" or "Gummy Mask"
+        local stages = {
+            {bees = 5, gear = {"Backpack", "Magnet", "Belt Pocket", "Basic Boots"}},
+            {bees = 10, gear = {"Canister", "Vacuum", "Compressor", "Super-Scooper", "Helmet"}},
+            {bees = 15, gear = {"Port-O-Hive", "Electro-Magnet", "Honey Dipper", "Hiking Boots", "Belt Bag", "Basic Sprinkler", "Parachute"}},
+            {bees = 25, gear = {"Beekeeper's Mask", "Beekeeper's Boots", "Mondo Belt Bag", "Silver Soakers", "Glider"}},
+            {bees = 30, gear = {"Porcelain Dipper", "Porcelain Port-O-Hive", "Elite Blue Guard", "Elite Red Guard", mask}},
+            {bees = 35, gear = {"Honeycomb Belt", "Golden Gushers", "Cobalt Guard", "Crimson Guard", "Petal Belt", "Petal Wand"}},
+            {bees = 40, gear = {finalMask, "Diamond Drenchers", "Coconut Canister", "Coconut Clogs"}},
+            {bees = 45, gear = {"The Supreme Saturator", "Gummy Boots", "Coconut Belt"}},
+            {bees = 50, gear = color == "Blue" and {"Tide Popper"} or color == "Red" and {"Dark Scythe"}
+                or color == "White" and {"Gummyballer"} or {}},
+        }
+        local steps, seen = {}, {}
+        for _, stage in ipairs(stages) do
+            if stage.bees > bees then table.insert(steps, {Kind = "Bees", Count = stage.bees}) end
+            local candidates = {}
+            for index, item in ipairs(stage.gear) do
+                local step = {Kind = "Gear", Item = item, Craft = true, Tickets = false}
+                local package = self:Package(item)
+                if package and not seen[item] and not self:Complete(step, data, bees) then
+                    seen[item] = true
+                    local affordable = gameApi:CanBuy(data, nil, package)
+                    table.insert(candidates, {step = step, priority = affordable and 0 or 1, index = index})
+                end
+            end
+            table.sort(candidates, function(a, b)
+                if a.priority ~= b.priority then return a.priority < b.priority end
+                return a.index < b.index
+            end)
+            for _, candidate in ipairs(candidates) do table.insert(steps, candidate.step) end
+        end
+        local accepted, message = self:Import({enabled = true, steps = steps})
+        if not accepted then return false, message end
+        self:Status("Detected " .. color .. " progression · " .. bees .. " bees · " .. #steps .. " remaining steps")
+        return true, "Detected " .. #steps .. " editable steps for your " .. string.lower(color) .. " hive. Tickets are off."
     end
 
     function builder:Route(progression)
@@ -69138,6 +69210,10 @@ do
     local builder = state.routeBuilder
     local folder = controls.progression.AddFolder("Route Builder")
     controls["Auto Progression"] = folder.AddSwitch("Auto Progression", nil, "toys", "prog")
+    folder.AddButton("Auto-detect route", function()
+        local accepted, message = builder:DetectRoute()
+        ui.Notify("Auto-detect Route", message)
+    end, 180)
     local anchor = folder.AddLabel("")
     local host = Instance.new("Frame")
     host.Name = "ProgressionRouteBuilder"
