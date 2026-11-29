@@ -66549,11 +66549,14 @@ do
     function progression:TryAccept()
         if state.stop or cfg.progression.amuletprogression ~= true then return false end
         local pending = self:Ledger().pending
-        local popup = gameGui:FindFirstChild("RewardsPopUp")
+        if not pending then return false end
+        local playerGui = localPlayer:FindFirstChild("PlayerGui")
+        local screen = playerGui and playerGui:FindFirstChild("ScreenGui")
+        if not screen then return false end
+        local popup = screen:FindFirstChild("RewardsPopUp")
         local frame = popup and popup:FindFirstChild("AmuletFrame")
         local title = frame and frame:FindFirstChild("Title")
-        local question = gameGui:FindFirstChild("QuestionBox")
-        if not pending then return false end
+        local question = screen:FindFirstChild("QuestionBox")
         local matching = popup and popup.Visible and title and string.find(title.Text, pending.expected, 1, true)
         local confirming = pending.popupSeenAt and os.time() - pending.popupSeenAt <= 10 and question and question.Visible
         if not matching and not confirming then return false end
