@@ -66490,17 +66490,23 @@ do
     end
 
     function progression:Ready(toy, data)
-        if not toy or not toy:FindFirstChild("Platform") then return false end
-        local ok, text, color = pcall(secureCall, gameApi.ToysText, localPlayer, toy)
-        if not ok or not text or color == "Red" then return false end
+        if not toy or not toy:FindFirstChild("Platform") then return false, "Generator is not available yet." end
         local amount = toy:FindFirstChild("CostAmount")
         local category = toy:FindFirstChild("CostCategory")
         local item = toy:FindFirstChild("CostType")
         local count = amount and tonumber(amount.Value)
-        if not count or count < 0 then return false end
-        if category and category.Value == "Honey" then return localPlayer.CoreStats.Honey.Value >= count end
-        if item then return ((data.Eggs or {})[item.Value] or 0) >= count end
-        return false
+        if not count or count < 0 then return false, "Waiting for generator requirements." end
+        if category and category.Value == "Honey" then
+            if localPlayer.CoreStats.Honey.Value < count then return false, "Need " .. count .. " Honey; farming continues." end
+        elseif item then
+            if ((data.Eggs or {})[item.Value] or 0) < count then return false, "Need " .. count .. " " .. item.Value .. "; farming continues." end
+        else
+            return false, "Waiting for generator requirements."
+        end
+        local ok, text, color = pcall(secureCall, gameApi.ToysText, localPlayer, toy)
+        if not ok or not text then return false, "Generator information is not available yet." end
+        if color == "Red" then return false, text end
+        return true
     end
 
     function progression:Next(data, bees)
@@ -66516,9 +66522,9 @@ do
                 if not ledger.star[tier] then
                     local name = tier .. " Star Amulet Generator"
                     local toy = toys:FindFirstChild(name)
-                    if self:Ready(toy, data) then return {kind = "Star", tier = tier, expected = tier .. " Star Amulet", toy = toy, name = name} end
-                    local ok, text = pcall(secureCall, gameApi.ToysText, localPlayer, toy)
-                    self.blocker = "Star: " .. (ok and text or "next generator is unavailable")
+                    local ready, reason = self:Ready(toy, data)
+                    if ready then return {kind = "Star", tier = tier, expected = tier .. " Star Amulet", toy = toy, name = name} end
+                    self.blocker = "Star: " .. reason
                     break
                 end
             end
@@ -66546,19 +66552,22 @@ do
         local popup = gameGui:FindFirstChild("RewardsPopUp")
         local frame = popup and popup:FindFirstChild("AmuletFrame")
         local title = frame and frame:FindFirstChild("Title")
-        if not pending or not popup or not popup.Visible or not title
-            or not string.find(title.Text, pending.expected, 1, true) then return false end
         local question = gameGui:FindFirstChild("QuestionBox")
-        local deadline = os.clock() + 4
-        repeat
-            if state.stop or cfg.progression.amuletprogression ~= true then break end
-            if question and question.Visible then
-                input:pressButton(question.Box.YesButton, true, true)
-            elseif popup.Visible then
-                input:pressButton(popup.YesButton, true, true)
+        if not pending then return false end
+        local matching = popup and popup.Visible and title and string.find(title.Text, pending.expected, 1, true)
+        local confirming = pending.popupSeenAt and os.time() - pending.popupSeenAt <= 10 and question and question.Visible
+        if not matching and not confirming then return false end
+        if os.clock() < (self.nextAcceptAt or 0) then return true end
+        self.nextAcceptAt = os.clock() + 0.25
+        if confirming then
+            input:pressButton(question.Box.YesButton, true, true)
+        else
+            if not pending.popupSeenAt or os.time() - pending.popupSeenAt > 10 then
+                pending.popupSeenAt = os.time()
+                self:Save()
             end
-            task.wait(0.15)
-        until os.clock() >= deadline or not popup.Visible and not (question and question.Visible)
+            input:pressButton(popup.YesButton, true, true)
+        end
         gameApi:CacheUpdate()
         self:Sync(gameApi:Cache())
         return true
@@ -66577,6 +66586,7 @@ do
         if os.clock() < (self.nextCheck or 0) then return false end
         self.nextCheck = os.clock() + 5
         local data = gameApi:Cache()
+        if type(data) ~= "table" then self:Status("Waiting for player data; farming continues."); return false end
         self:Sync(data)
         local ledger = self:Ledger()
         if ledger.pending then
@@ -66599,12 +66609,14 @@ do
         end
         self.busy = true
         self.worker = coroutine.running()
+        local acted = false
         local ok, err = pcall(function()
             goTo(action.toy.Platform.Position, action.name)
             if state.stop or cfg.progression.amuletprogression ~= true then return end
             if distanceTo(action.toy.Platform.Position, true) > 12 then return end
             gameApi:CacheUpdate()
-            if not self:Ready(action.toy, gameApi:Cache()) then return end
+            local ready, reason = self:Ready(action.toy, gameApi:Cache())
+            if not ready then self:Status(reason); return end
             local pending = {kind = action.kind, tier = action.tier, expected = action.expected, started = os.time()}
             ledger.pending = pending
             if action.kind == "Star" then ledger.star[action.tier] = true end
@@ -66614,18 +66626,14 @@ do
                 return
             end
             self:Status("Obtaining " .. action.expected)
+            acted = true
             if action.kind == "Ant" then
                 inventory.time["Ant Pass"] = nil
                 doAntChallenge()
             else
                 secureCall(gameApi.Toys, localPlayer, action.toy)
                 if action.tier == "Supreme" and localPlayer.CoreStats.Honey.Value > 5e11 then input:questionBox(false, 2) end
-                local deadline = os.clock() + 4
-                repeat
-                    if state.stop or cfg.progression.amuletprogression ~= true then break end
-                    if self:TryAccept() then break end
-                    task.wait(0.15)
-                until os.clock() >= deadline
+                self:TryAccept()
             end
             gameApi:CacheUpdate()
             self:Sync(gameApi:Cache())
@@ -66633,7 +66641,7 @@ do
         end)
         self.busy, self.worker = false, nil
         if not ok and err ~= "return" then logger.warn("Amulet progression", err) end
-        return true
+        return acted
     end
 end
 
