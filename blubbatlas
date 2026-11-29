@@ -65116,105 +65116,106 @@ end
 				"PlentyPlanter",
 			},
 		},
-		HatchEgg = function()
-			local honeycomb, v135
 
-			for k in pairs(honeycomb) do
-				v135 = nil
-				break
-			end
+        Purchase = function(progression, package)
+            local function observed(data)
+                if package.Category == "HiveSlot" then
+                    return tonumber(data.Totals and data.Totals.Purchases and data.Totals.Purchases.HiveSlots) or 0
+                end
+                if package.Category == "Eggs" then return (data.Eggs or {})[package.Type] or 0 end
+                local key = package.Category == "Accessory" and "Accessories" or package.Category .. "s"
+                for _, name in pairs(data[key] or {}) do
+                    if name == package.Type then return 1 end
+                end
+                return 0
+            end
+            local data = gameApi:Cache()
+            if progression.pendingPurchase then
+                local pending = progression.pendingPurchase
+                if pending.observe(data) > pending.before then
+                    progression.pendingPurchase = nil
+                elseif os.clock() < pending.deadline then
+                    return false
+                else
+                    progression.pendingPurchase = nil
+                    logger.warn("Progression purchase was not confirmed; retrying after refresh")
+                    gameApi:CacheUpdate()
+                    return false
+                end
+            end
+            if state.stop or not cfg.toys.prog or not gameApi:CanBuy(data, nil, package) then return false end
+            local before = observed(data)
+            progression.pendingPurchase = {observe = observed, before = before, deadline = os.clock() + 20}
+            local ok, result = pcall(function() return gameApi:Event("ItemPackageEvent", "Purchase", package) end)
+            if ok and result == false then
+                progression.pendingPurchase = nil
+                logger.warn("Progression purchase rejected", package.Type or package.Category)
+                return false
+            end
+            local deadline = os.clock() + 4
+            repeat
+                gameApi:CacheUpdate()
+                if observed(gameApi:Cache()) > before then
+                    progression.pendingPurchase = nil
+                    progression.time = nil
+                    return true
+                end
+                if state.stop then break end
+                task.wait(0.2)
+            until os.clock() >= deadline
+            logger.warn("Awaiting progression purchase confirmation", package.Type or package.Category)
+            return false
+        end,
+        HatchEgg = function(progression, honeycomb, eggType)
+            honeycomb = honeycomb or gameApi:Cache("Honeycomb") or {}
+            if not state.hive or not state.hive:FindFirstChild("Cells") then return false end
+            local occupied = 0
+            for _, column in pairs(honeycomb) do
+                for _ in pairs(column) do occupied += 1 end
+            end
+            local emptyCell
+            for y = 1, 10 do
+                for x = 1, 5 do
+                    local column = honeycomb["x" .. x]
+                    local model = state.hive.Cells:FindFirstChild("C" .. x .. "," .. y)
+                    local locked = model and model:FindFirstChild("CellLocked")
+                    if model and locked and not locked.Value and not (column and column["y" .. y]) then
+                        local adjacent = occupied == 0
+                            or column and (column["y" .. (y - 1)] or column["y" .. (y + 1)])
+                            or honeycomb["x" .. (x - 1)] and honeycomb["x" .. (x - 1)]["y" .. y]
+                            or honeycomb["x" .. (x + 1)] and honeycomb["x" .. (x + 1)]["y" .. y]
+                        if adjacent then emptyCell = {x, y}; break end
+                    end
+                end
+                if emptyCell then break end
+            end
+            if not emptyCell then return false end
+            local eggName = eggType == "Basic" and "Basic" or eggType .. "Bee"
+            if ((gameApi:Cache("Eggs") or {})[eggName] or 0) < 1 then return false end
+            if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
+                goTo(localPlayer.SpawnPos.Value.Position, "Hive")
+                task.wait(0.5)
+            end
+            if state.stop then return false end
+            logger.log("Hatching", eggType, "Bee at cell", emptyCell[1], emptyCell[2])
+            local remaining, ok, newHoneycomb, discovered, uses = gameApi:Event(
+                "ConstructHiveCellFromEgg", emptyCell[1], emptyCell[2], eggName, 1, false)
+            if not ok or type(newHoneycomb) ~= "table" then
+                logger.warn("Failed to hatch", eggType, "Bee Egg")
+                return false
+            end
+            gameApi:CacheSet({"Eggs", eggName}, remaining)
+            gameApi:CacheSet("Honeycomb", newHoneycomb)
+            if discovered then gameApi:CacheSet("DiscoveredBees", discovered) end
+            if uses then gameApi:CacheSet({"Totals", "EggUses"}, uses) end
+            secureCall(gameApi.GateManager)
+            claimHive()
+            updateAvailableFields(true)
+            progression.time = nil
+            task.wait(0.25)
+            error("return", 0)
+        end,
 
-			local eggType, progression
-
-			if not v135 then
-				local emptyCell
-
-				for i = 1, 10 do
-					for i2 = 1, 5 do
-						local hiveColumn = honeycomb["x" .. i2]
-						local isAdjacent = false
-
-						if not hiveColumn or not hiveColumn["y" .. i] and not state.hive.Cells["C" .. i2 .. "," .. i].CellLocked.Value then
-							for i3 = -1, 1, 2 do
-								if not ((not hiveColumn or not hiveColumn["y" .. i + i3]) and (not (i2 < 5) or not honeycomb["x" .. i2 + 1] or not honeycomb["x" .. i2 + 1]["y" .. i]) and not (not not (i2 > 1) and not (not honeycomb["x" .. i2 - 1] or not honeycomb["x" .. i2 - 1]["y" .. i]))) then
-									isAdjacent = true
-									break
-								end
-							end
-
-							if isAdjacent then
-								emptyCell = { i2, i }
-								break
-							end
-						end
-					end
-
-					if emptyCell then
-						logger.log("Hatching", eggType, "Bee at cell", emptyCell[1] .. ",", emptyCell[2])
-
-						if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
-							goTo(localPlayer.SpawnPos.Value.Position, "Hive")
-							task.wait(0.5)
-						end
-
-						local eggName = eggType == "Basic" and eggType or eggType .. "Bee"
-						local ConstructHiveCellFromEgg, hatchOk, newHoneycomb, discoveredBees, eggUses = gameApi:Event("ConstructHiveCellFromEgg", emptyCell[1], emptyCell[2], eggName, 1, false)
-
-						if not hatchOk then
-							logger.warn("Failed to hatch", eggType, "Bee Egg")
-							error("return", 0)
-						else
-							gameApi:CacheSet({ "Eggs", eggName }, ConstructHiveCellFromEgg)
-							gameApi:CacheSet("Honeycomb", newHoneycomb)
-							gameApi:CacheSet("DiscoveredBees", discoveredBees)
-							gameApi:CacheSet({ "Totals", "EggUses" }, eggUses)
-							secureCall(gameApi.GateManager)
-							local bees = state.bees
-							claimHive()
-							updateAvailableFields(true)
-
-							if not (bees < 15) or not (state.bees >= 15) then
-								if not (not (bees < 5) or not (state.bees >= 5)) then
-									controls.bestbluefield.Set("Bamboo Field")
-									controls.bestredfield.Set("Strawberry Field")
-									controls.bestwhitefield.Set("Spider Field")
-								end
-							else
-								controls.bestbluefield.Set("Pine Tree Forest")
-								controls.bestredfield.Set("Rose Field")
-							end
-
-							progression.time = nil
-							task.wait(0.25)
-							error("return", 0)
-						end
-					end
-				end
-			else
-				logger.log("Hatching", eggType, "Bee at cell 1, 1")
-
-				if distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
-					goTo(localPlayer.SpawnPos.Value.Position, "Hive")
-					task.wait(0.5)
-				end
-
-				local eggName = eggType == "Basic" and eggType or eggType .. "Bee"
-				local ConstructHiveCellFromEgg, hatchOk, newHoneycomb, discoveredBees, eggUses = gameApi:Event("ConstructHiveCellFromEgg", 1, 1, eggName, 1, false)
-
-				if not hatchOk then
-					logger.warn("Failed to hatch", eggType, "Bee Egg")
-					error("return", 0)
-				else
-					gameApi:CacheSet({ "Eggs", eggName }, ConstructHiveCellFromEgg)
-					gameApi:CacheSet("Honeycomb", newHoneycomb)
-					gameApi:CacheSet("DiscoveredBees", discoveredBees)
-					gameApi:CacheSet({ "Totals", "EggUses" }, eggUses)
-					progression.time = nil
-					task.wait(0.25)
-					error("return", 0)
-				end
-			end
-		end,
 		Handle = function(progression)
 			if progression.time then
 				local time = progression.time
@@ -65225,7 +65226,7 @@ end
 
 			progression.time = os.clock()
 			local playerData = gameApi:Cache()
-			local honeycomb = playerData.Honeycomb
+			local honeycomb = playerData.Honeycomb or {}
 			local cellCount = 0
 			local data = nil
 			local hasEmptyCell = nil
@@ -65235,7 +65236,7 @@ end
 
 			for _, routeStep in ipairs_(route) do
 				if not (routeStep.Type ~= "Bees" or type(routeStep.Data) ~= "number") then
-					data = routeStep.Data
+					data = math.clamp(math.floor(routeStep.Data), 0, 50)
 					break
 				end
 			end
@@ -65246,12 +65247,12 @@ end
 				end
 			end
 
-			if not data or cellCount < data then
+			if cellCount < (data or 50) then
 				for i = 1, 5 do
 					if not hasEmptyCell then
 						for i2 = 1, 10 do
 							local hiveCell = state.hive.Cells["C" .. i .. "," .. i2]
-							if not hiveCell.CellLocked.Value and not hiveCell:FindFirstChild("Faceplate") then
+							if hiveCell and not hiveCell.CellLocked.Value and not (honeycomb["x" .. i] and honeycomb["x" .. i]["y" .. i2]) then
 								hasEmptyCell = true
 								break
 							end
@@ -65259,7 +65260,7 @@ end
 					end
 				end
 
-				if state.bees >= 25 and (not playerData.Totals.Purchases.HiveSlots or playerData.Totals.Purchases.HiveSlots < 25) then
+				if not hasEmptyCell and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
 					local slotPackage = { Category = "HiveSlot", Amount = 1 }
 					local amount = secureCall(gameApi.ItemPackages.GetCost, slotPackage, playerData).Amount
 
@@ -65267,15 +65268,14 @@ end
 						controls["Hive Slot"].Text = "Next hive slot: " .. formatNumber(amount)
 					end
 
-					if amount < localPlayer.CoreStats.Honey.Value then
+					if amount <= localPlayer.CoreStats.Honey.Value then
 						logger.log("Purchasing hive slot")
 						goTo(locations.Mountaintop, "Mountaintop")
 						task.wait(0.25)
 
-						if gameApi:Event("ItemPackageEvent", "Purchase", slotPackage) then
+						if progression:Purchase(slotPackage) then
 							progression.time = nil
 							gameApi:CacheUpdate()
-							progression:Handle()
 							return
 						end
 					end
@@ -65293,7 +65293,7 @@ end
 							local data2 = type(eventStep.Data) == "table" and eventStep.Data or { eventStep.Data }
 
 							for _, eventBeeName in ipairs_3(data2) do
-								if not (not remoteData.event[eventBeeName] or playerData.Eggs[eventBeeName .. "Bee"] ~= 1) then
+								if not (not remoteData.event[eventBeeName] or (playerData.Eggs[eventBeeName .. "Bee"] or 0) < 1) then
 									progression:HatchEgg(honeycomb, eventBeeName)
 								end
 							end
@@ -65310,11 +65310,10 @@ end
 							goTo(locations.BasicEggShop, "Basic Egg Shop")
 							task.wait(0.25)
 
-							if gameApi:Event("ItemPackageEvent", "Purchase", eggPackage) then
+							if progression:Purchase(eggPackage) then
 								progression.time = nil
 								inventory.time["Basic Egg"] = nil
 								gameApi:CacheUpdate()
-								progression:Handle()
 								return
 							end
 						end
@@ -65378,12 +65377,12 @@ end
 			local route2 = cfg.toys.route or progression.default
 
 			for _, routeItem in ipairs_2(route2) do
-				if not (routeItem.Type ~= "Present" or not (playerData.Eggs.Present > 0)) then
+				if not (routeItem.Type ~= "Present" or not ((playerData.Eggs.Present or 0) > 0)) then
 					local ipairs_3 = ipairs
 					local data2 = type(routeItem.Data) == "table" and routeItem.Data or { routeItem.Data }
 
 					for _, label in ipairs_3(data2) do
-						if playerData.Eggs.Present > 0 and (label == "Brown Bear" or label == "Black Bear" or label == "Mother Bear" or not ((label ~= "Spirit Bear" or state.bees ~= 35) and (label ~= "Onett" or not (state.bees >= 30)) and not ((label == "Polar Bear" or label == "Honey Bee") and state.bees >= 15 or not ((label ~= "Dapper Bear" or not (not not (state.bees >= 10) and dapperShopOpen)) and (label ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (label ~= "Bucko Bee" or not state.bluehq) and (label ~= "Science Bear" or not (state.bees >= 10)) and (label ~= "Panda Bear" or not (state.bees >= 5)))))) then
+						if (playerData.Eggs.Present or 0) > 0 and (label == "Brown Bear" or label == "Black Bear" or label == "Mother Bear" or not ((label ~= "Spirit Bear" or state.bees ~= 35) and (label ~= "Onett" or not (state.bees >= 30)) and not ((label == "Polar Bear" or label == "Honey Bee") and state.bees >= 15 or not ((label ~= "Dapper Bear" or not (not not (state.bees >= 10) and dapperShopOpen)) and (label ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (label ~= "Bucko Bee" or not state.bluehq) and (label ~= "Science Bear" or not (state.bees >= 10)) and (label ~= "Panda Bear" or not (state.bees >= 5)))))) then
 							local alreadyDelivered = true
 
 							if label == "Robo Bear" or label == "Bucko Bee" or label == "Riley Bee" then
@@ -65533,7 +65532,7 @@ end
 								local ipairs_3 = ipairs
 								local inventoryKey = itemCategory == "Accessory" and "Accessories" or itemCategory .. "s"
 
-								for _, ownedItem in ipairs_3(playerData[inventoryKey]) do
+								for _, ownedItem in pairs(playerData[inventoryKey] or {}) do
 									local ownedItemIndex = table.find(itemList, ownedItem)
 
 									if not (not ownedItemIndex or not (not ownedIndex or ownedIndex < ownedItemIndex)) then
@@ -65555,7 +65554,7 @@ end
 							if nextItem ~= "HydroponicPlanter" then
 								if nextItem ~= "PetalPlanter" then
 									for _, child in ipairs(workspace.Shops:GetChildren()) do
-										for _, child2 in ipairs(child.Items:GetChildren()) do
+										for _, child2 in ipairs(child:FindFirstChild("Items") and child.Items:GetChildren() or {}) do
 											if child2.Name == nextItem then
 												name = child.Name
 												break
@@ -65670,7 +65669,7 @@ end
 											goTo(locations.EventShop, "Event Egg Shop")
 											task.wait(0.25)
 
-											if gameApi:Event("ItemPackageEvent", "Purchase", purchasePackage) then
+											if progression:Purchase(purchasePackage) then
 												playerData = gameApi:CacheUpdate()
 											end
 
@@ -65714,7 +65713,7 @@ end
 												goTo(locations.EventShop, "Event Egg Shop")
 												task.wait(0.25)
 
-												if gameApi:Event("ItemPackageEvent", "Purchase", purchasePackage) then
+												if progression:Purchase(purchasePackage) then
 													playerData = gameApi:CacheUpdate()
 												end
 
@@ -65759,7 +65758,7 @@ end
 										goTo(locations.EventShop, "Event Egg Shop")
 										task.wait(0.25)
 
-										if gameApi:Event("ItemPackageEvent", "Purchase", purchasePackage) then
+										if progression:Purchase(purchasePackage) then
 											playerData = gameApi:CacheUpdate()
 										end
 
@@ -65803,7 +65802,7 @@ end
 											goTo(locations.EventShop, "Event Egg Shop")
 											task.wait(0.25)
 
-											if gameApi:Event("ItemPackageEvent", "Purchase", purchasePackage) then
+											if progression:Purchase(purchasePackage) then
 												playerData = gameApi:CacheUpdate()
 											end
 
