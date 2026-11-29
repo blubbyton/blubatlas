@@ -1645,6 +1645,9 @@ threads.Cancel = function(manager, threadId)
   worker.busy=false;worker.worker=nil
  end
 
+ local amulets=state and state.amuletProgression
+ if thread and amulets and amulets.worker==thread then amulets.busy=false;amulets.worker=nil end
+
 	if thread then
 		pcall(function()
 			task.cancel(thread)
@@ -1655,12 +1658,8 @@ threads.Cancel = function(manager, threadId)
 end
 
 threads.CancelAll = function(manager)
-	for k, thread in pairs(manager.list) do
-		pcall(function()
-			task.cancel(thread)
-		end)
-
-		manager.list[k] = nil
+	for key in pairs(manager.list) do
+        manager:Cancel(key)
 	end
 end
 
@@ -66415,13 +66414,31 @@ do
 end
 
 do
-    local progression = {status = "Amulets are checked while Auto Progression runs."}
+    local progression = {status = "Enable amulet progression to check your next available amulet."}
     state.amuletProgression = progression
     local tiers = {"Bronze", "Silver", "Gold", "Diamond", "Supreme"}
 
     function progression:Status(message)
         self.status = message
         if self.label and self.label.Parent then self.label.Text = message end
+    end
+
+    function progression:SetEnabled(enabled)
+        cfg.progression.amuletprogression = enabled == true
+        self.nextCheck = nil
+        if enabled then
+            local config = cfg.progression
+            if not config.amuletant and not config.amuletmoon and not config.amuletstar then
+                for _, key in ipairs({"amuletant", "amuletmoon", "amuletstar"}) do
+                    config[key] = true
+                    if self.switches and self.switches[key] then self.switches[key].Set(true) end
+                end
+                saveConfig()
+            end
+            self:Status(state.stop and "Stopped. Resume the macro to check amulets." or "Checking selected amulets...")
+        else
+            self:Status("Amulet progression is off.")
+        end
     end
 
     function progression:Ledger()
@@ -66489,7 +66506,8 @@ do
     function progression:Next(data, bees)
         local config, owned = cfg.progression, data.Amulets or {}
         local toys = workspace:FindFirstChild("Toys")
-        if not toys then return nil end
+        if not toys then self.blocker = "Waiting for the amulet generators to load."; return nil end
+        self.blocker = nil
         local rank = self:Sync(data)
         local ledger = self:Ledger()
         if config.amuletstar == true then
@@ -66499,6 +66517,8 @@ do
                     local name = tier .. " Star Amulet Generator"
                     local toy = toys:FindFirstChild(name)
                     if self:Ready(toy, data) then return {kind = "Star", tier = tier, expected = tier .. " Star Amulet", toy = toy, name = name} end
+                    local ok, text = pcall(secureCall, gameApi.ToysText, localPlayer, toy)
+                    self.blocker = "Star: " .. (ok and text or "next generator is unavailable")
                     break
                 end
             end
@@ -66507,6 +66527,7 @@ do
             local name = "Moon Amulet Generator"
             local toy = toys:FindFirstChild(name)
             if self:Ready(toy, data) then return {kind = "Moon", expected = "Moon Amulet", toy = toy, name = name} end
+            self.blocker = self.blocker or "Moon: waiting for 100 Moon Charms and generator access."
         end
         if config.amuletant == true and bees >= 20 and not owned.Ant then
             local toy = toys:FindFirstChild("Ant Challenge")
@@ -66514,11 +66535,13 @@ do
             if (not busy or not busy.Value) and self:Ready(toy, data) then
                 return {kind = "Ant", expected = "Ant Amulet", toy = toy, name = "Ant Challenge"}
             end
+            self.blocker = self.blocker or "Ant: waiting for an Ant Pass and a free challenge."
         end
+        if config.amuletant == true and bees < 20 and not owned.Ant then self.blocker = self.blocker or "Ant: unlocks at 20 bees." end
     end
 
     function progression:TryAccept()
-        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression ~= true then return false end
+        if state.stop or cfg.progression.amuletprogression ~= true then return false end
         local pending = self:Ledger().pending
         local popup = gameGui:FindFirstChild("RewardsPopUp")
         local frame = popup and popup:FindFirstChild("AmuletFrame")
@@ -66528,7 +66551,7 @@ do
         local question = gameGui:FindFirstChild("QuestionBox")
         local deadline = os.clock() + 4
         repeat
-            if state.stop or not cfg.toys.prog then break end
+            if state.stop or cfg.progression.amuletprogression ~= true then break end
             if question and question.Visible then
                 input:pressButton(question.Box.YesButton, true, true)
             elseif popup.Visible then
@@ -66542,9 +66565,14 @@ do
     end
 
     function progression:Step()
-        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression ~= true or cfg.rbc.enabled
-            or state.fasttween or self.busy or state.hiveProgression and state.hiveProgression.busy then return false end
-        if threads:Get("Auto Star Amulet") or threads:Get("Auto Moon Amulet") then return false end
+        if cfg.progression.amuletprogression ~= true or self.busy then return false end
+        if state.stop then self:Status("Stopped. Resume the macro to check amulets."); return false end
+        if cfg.rbc.enabled then self:Status("Amulet progression is paused while RBC is enabled."); return false end
+        if state.fasttween or state.hiveProgression and state.hiveProgression.busy then return false end
+        if threads:Get("Auto Star Amulet") or threads:Get("Auto Moon Amulet") then
+            self:Status("Waiting for the active amulet roller to finish.")
+            return false
+        end
         if self:TryAccept() then return true end
         if os.clock() < (self.nextCheck or 0) then return false end
         self.nextCheck = os.clock() + 5
@@ -66564,11 +66592,16 @@ do
         local bees = 0
         for _, column in pairs(data.Honeycomb or {}) do for _ in pairs(column) do bees += 1 end end
         local action = self:Next(data, bees)
-        if not action then self:Status("Owned amulets checked; waiting for the next unlock or resources."); return false end
+        if not action then
+            self:Status(self.blocker or (not cfg.progression.amuletant and not cfg.progression.amuletmoon and not cfg.progression.amuletstar
+                and "Select an amulet type to progress." or "Selected amulets are up to date; farming can continue."))
+            return false
+        end
         self.busy = true
+        self.worker = coroutine.running()
         local ok, err = pcall(function()
             goTo(action.toy.Platform.Position, action.name)
-            if state.stop or not cfg.toys.prog then return end
+            if state.stop or cfg.progression.amuletprogression ~= true then return end
             if distanceTo(action.toy.Platform.Position, true) > 12 then return end
             gameApi:CacheUpdate()
             if not self:Ready(action.toy, gameApi:Cache()) then return end
@@ -66589,7 +66622,7 @@ do
                 if action.tier == "Supreme" and localPlayer.CoreStats.Honey.Value > 5e11 then input:questionBox(false, 2) end
                 local deadline = os.clock() + 4
                 repeat
-                    if state.stop or not cfg.toys.prog then break end
+                    if state.stop or cfg.progression.amuletprogression ~= true then break end
                     if self:TryAccept() then break end
                     task.wait(0.15)
                 until os.clock() >= deadline
@@ -66598,7 +66631,7 @@ do
             self:Sync(gameApi:Cache())
             self:TryAccept()
         end)
-        self.busy = false
+        self.busy, self.worker = false, nil
         if not ok and err ~= "return" then logger.warn("Amulet progression", err) end
         return true
     end
@@ -67131,9 +67164,7 @@ end
 				farmSprouts()
 			end
 
-            if toys.prog then
-                if not state.amuletProgression:Step() then remoteData:Handle() end
-            end
+            if toys.prog then remoteData:Handle() end
 
 			local interrupt = toys.interrupt or state.conversions >= toys.conversions
 			local intwhitelist = toys.intwhitelist
@@ -67612,7 +67643,7 @@ end
 
 	autofarmLoop = function()
 		while RunService.Heartbeat:Wait() do
-			if not state.stop and not state.fasttween and not state.hiveProgression.busy then
+			if not state.stop and not state.fasttween and not state.hiveProgression.busy and not state.amuletProgression.busy then
 				if getHumanoid().Health == 0 then
 					localPlayer.CharacterAdded:Wait()
 					task.wait(1)
@@ -67623,7 +67654,7 @@ end
 				end
 
 				local n, O = pcall(function()
-					state.hiveProgression:Step()
+					if not state.amuletProgression:Step() then state.hiveProgression:Step() end
 					if puffChase.findOverride() then
 						closePopups()
 						farmPuffshroom()
@@ -69897,10 +69928,15 @@ end
 
 do
     local folder = controls.progression.AddFolder("Amulet Progression", true)
-    folder.AddSwitch("Detect Amulets During Progression", nil, "progression", "amuletprogression")
-    folder.AddSwitch("Get Ant Amulet at 20 Bees", nil, "progression", "amuletant")
-    folder.AddSwitch("Get First Moon Amulet", nil, "progression", "amuletmoon")
-    folder.AddSwitch("Upgrade Star Amulet Once Per Tier", nil, "progression", "amuletstar", {
+    local progression = state.amuletProgression
+    progression.switches = {}
+    folder.AddSwitch("Amulet Progression", function(enabled) progression:SetEnabled(enabled) end, "progression", "amuletprogression", {
+        Tooltip = "Runs independently of gear progression. Enabling with no types selected selects Ant, Moon, and Star. All options start off in a new config.",
+    })
+    local function changed() progression.nextCheck = nil end
+    progression.switches.amuletant = folder.AddSwitch("Get Ant Amulet at 20 Bees", changed, "progression", "amuletant")
+    progression.switches.amuletmoon = folder.AddSwitch("Get First Moon Amulet", changed, "progression", "amuletmoon")
+    progression.switches.amuletstar = folder.AddSwitch("Upgrade Star Amulet Once Per Tier", changed, "progression", "amuletstar", {
         Tooltip = "Checks your equipped tier and generator requirements. Generates each new tier once and accepts the replacement. History is saved per account across configurations.",
     })
     state.amuletProgression.label = folder.AddLabel(state.amuletProgression.status)
@@ -71292,7 +71328,9 @@ do
  threads:Add("Progression Idle",function()
   while task.wait(1) do
    if not state or not cfg then break end
-   if not threads:Get("Autofarm") and not state.stop then p:Step();p:Materials() end
+   if configStore.ready and not threads:Get("Autofarm") and not state.stop then
+    if not state.amuletProgression:Step() and not state.amuletProgression.busy then p:Step();p:Materials() end
+   end
   end
  end)
 end
