@@ -176,6 +176,7 @@ end
 local cfg = {
  dev={showpanel=false},
  progression={
+  amuletprogression=true,amuletant=true,amuletmoon=true,amuletstar=true,
   ssa=false,prefercolor=false,color="Blue",keepblue=true,
   giftedcounts={},ungiftedcounts={},giftedtype="Frosty",ungiftedtype="Frosty",giftedcount=1,ungiftedcount=4,
   jellybudget=100,jellyreserve=100,selectedcell="",targettype="Frosty",targetstatus="Gifted",
@@ -1449,7 +1450,7 @@ configStore.customKeys={
  toys={"routebuilder"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
- progression={"ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
+ progression={"amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
 	autofarm={"betterlineups","gooundersmiley","lineupbuffs"},
 	planters={"optimize"},
 	rbc={"autoglitter","avoidcrowds","betterrefreshflames","closecogmowers","closecogturrets","closeenemies","closeroundsonly","cloudminround","cloudreserve","cloudstalldelay","cloudvial","cloudvialmode","cloudvialrounds","combatdistance","enemyclearance","glitterfields","glitterhivecolor","glitterrounds","glitterstall","glittertrigger","goodcogupgrades","improveddodging","lowhealthretreat","outlinebrightness","outlinehue","outlineneon","outlinethickness","petalmargin","qolpuffalerts","qolpuffhighlight","qolrares","rainbowspeed","rainbowui","retreathealth","shorthops","smartlinks","linkthreshold","dodgetoxin","mechroundpriority","prioritybees","questpreferences","roundquests","smileydetour","starsawcogmowers","starsawcogturrets","stingerreserve","trackstarsaws","trailhue","uibrightness","uihue","uioutline","viewhitboxes","viewmovementtrail"},
@@ -42844,6 +42845,7 @@ do
 		end
 
 		handleAmuletPopup = function(blockingGui)
+            if state.amuletProgression and state.amuletProgression:TryAccept() then return end
 			local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
 			local text = rewardsPopUp.AmuletFrame.Title.Text
 			local amuletKind = cfg.amulet.ant and string.find(text, "Ant Amulet") ~= nil and "ant" or cfg.amulet.kb and string.find(text, "King Beetle Amulet") ~= nil and "kb" or cfg.amulet.rbc and string.find(text, "Cog Amulet") ~= nil and "rbc" or cfg.amulet.sb and string.find(text, "Stick Bug Amulet") ~= nil and "sb" or cfg.amulet.snail and string.find(text, "Shell Amulet") ~= nil and "snail"
@@ -66412,6 +66414,196 @@ do
     end
 end
 
+do
+    local progression = {status = "Amulets are checked while Auto Progression runs."}
+    state.amuletProgression = progression
+    local tiers = {"Bronze", "Silver", "Gold", "Diamond", "Supreme"}
+
+    function progression:Status(message)
+        self.status = message
+        if self.label and self.label.Parent then self.label.Text = message end
+    end
+
+    function progression:Ledger()
+        if self.ledger then return self.ledger end
+        self.path = "atlas/progression-amulets-" .. tostring(localPlayer.UserId) .. ".json"
+        local record = configStore:Read(self.path)
+        self.ledger = type(record) == "table" and record or {}
+        if type(self.ledger.star) ~= "table" then self.ledger.star = {} end
+        local pending = self.ledger.pending
+        if pending and (type(pending) ~= "table" or type(pending.started) ~= "number"
+            or type(pending.expected) ~= "string" or not (pending.kind == "Ant" or pending.kind == "Moon"
+                or pending.kind == "Star" and table.find(tiers, pending.tier))) then self.ledger.pending = nil end
+        return self.ledger
+    end
+
+    function progression:Save()
+        local ledger = self:Ledger()
+        local ok = pcall(function() configStore:Write(self.path, ledger) end)
+        if not ok then self:Status("Amulet history could not be saved; generation paused.") end
+        return ok
+    end
+
+    function progression:StarRank(amulet)
+        local name = type(amulet) == "table" and amulet.Type or ""
+        for rank, tier in ipairs(tiers) do
+            if name == tier .. " Star Amulet" then return rank end
+        end
+        return 0
+    end
+
+    function progression:Sync(data)
+        local ledger = self:Ledger()
+        local owned = data.Amulets or {}
+        local rank = self:StarRank(owned.Star)
+        local changed = false
+        for i = 1, rank do
+            if not ledger.star[tiers[i]] then ledger.star[tiers[i]] = true; changed = true end
+        end
+        local pending = ledger.pending
+        local confirmed = pending and (pending.kind == "Star" and rank >= (table.find(tiers, pending.tier) or 99)
+            or pending.kind == "Moon" and owned.Moon ~= nil or pending.kind == "Ant" and owned.Ant ~= nil)
+        if confirmed then
+            ledger.pending = nil
+            changed = true
+            self:Status("Equipped " .. pending.expected .. "; progression resumed.")
+        end
+        if changed then self:Save() end
+        return rank
+    end
+
+    function progression:Ready(toy, data)
+        if not toy or not toy:FindFirstChild("Platform") then return false end
+        local ok, text, color = pcall(secureCall, gameApi.ToysText, localPlayer, toy)
+        if not ok or not text or color == "Red" then return false end
+        local amount = toy:FindFirstChild("CostAmount")
+        local category = toy:FindFirstChild("CostCategory")
+        local item = toy:FindFirstChild("CostType")
+        local count = amount and tonumber(amount.Value)
+        if not count or count < 0 then return false end
+        if category and category.Value == "Honey" then return localPlayer.CoreStats.Honey.Value >= count end
+        if item then return ((data.Eggs or {})[item.Value] or 0) >= count end
+        return false
+    end
+
+    function progression:Next(data, bees)
+        local config, owned = cfg.progression, data.Amulets or {}
+        local toys = workspace:FindFirstChild("Toys")
+        if not toys then return nil end
+        local rank = self:Sync(data)
+        local ledger = self:Ledger()
+        if config.amuletstar ~= false then
+            for i = rank + 1, #tiers do
+                local tier = tiers[i]
+                if not ledger.star[tier] then
+                    local name = tier .. " Star Amulet Generator"
+                    local toy = toys:FindFirstChild(name)
+                    if self:Ready(toy, data) then return {kind = "Star", tier = tier, expected = tier .. " Star Amulet", toy = toy, name = name} end
+                    break
+                end
+            end
+        end
+        if config.amuletmoon ~= false and not owned.Moon then
+            local name = "Moon Amulet Generator"
+            local toy = toys:FindFirstChild(name)
+            if self:Ready(toy, data) then return {kind = "Moon", expected = "Moon Amulet", toy = toy, name = name} end
+        end
+        if config.amuletant ~= false and bees >= 20 and not owned.Ant then
+            local toy = toys:FindFirstChild("Ant Challenge")
+            local busy = toy and toy:FindFirstChild("Busy")
+            if (not busy or not busy.Value) and self:Ready(toy, data) then
+                return {kind = "Ant", expected = "Ant Amulet", toy = toy, name = "Ant Challenge"}
+            end
+        end
+    end
+
+    function progression:TryAccept()
+        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression == false then return false end
+        local pending = self:Ledger().pending
+        local popup = gameGui:FindFirstChild("RewardsPopUp")
+        local frame = popup and popup:FindFirstChild("AmuletFrame")
+        local title = frame and frame:FindFirstChild("Title")
+        if not pending or not popup or not popup.Visible or not title
+            or not string.find(title.Text, pending.expected, 1, true) then return false end
+        local question = gameGui:FindFirstChild("QuestionBox")
+        local deadline = os.clock() + 4
+        repeat
+            if state.stop or not cfg.toys.prog then break end
+            if question and question.Visible then
+                input:pressButton(question.Box.YesButton, true, true)
+            elseif popup.Visible then
+                input:pressButton(popup.YesButton, true, true)
+            end
+            task.wait(0.15)
+        until os.clock() >= deadline or not popup.Visible and not (question and question.Visible)
+        gameApi:CacheUpdate()
+        self:Sync(gameApi:Cache())
+        return true
+    end
+
+    function progression:Step()
+        if state.stop or not cfg.toys.prog or cfg.progression.amuletprogression == false or cfg.rbc.enabled
+            or state.fasttween or self.busy or state.hiveProgression and state.hiveProgression.busy then return false end
+        if threads:Get("Auto Star Amulet") or threads:Get("Auto Moon Amulet") then return false end
+        if self:TryAccept() then return true end
+        if os.clock() < (self.nextCheck or 0) then return false end
+        self.nextCheck = os.clock() + 5
+        local data = gameApi:Cache()
+        self:Sync(data)
+        local ledger = self:Ledger()
+        if ledger.pending then
+            local pending = ledger.pending
+            if pending.kind == "Ant" and os.time() - pending.started > 360 then
+                ledger.pending = nil
+                self:Save()
+            else
+                self:Status("Waiting for " .. pending.expected .. " confirmation.")
+            end
+            return false
+        end
+        local bees = 0
+        for _, column in pairs(data.Honeycomb or {}) do for _ in pairs(column) do bees += 1 end end
+        local action = self:Next(data, bees)
+        if not action then self:Status("Owned amulets checked; waiting for the next unlock or resources."); return false end
+        self.busy = true
+        local ok, err = pcall(function()
+            goTo(action.toy.Platform.Position, action.name)
+            if state.stop or not cfg.toys.prog then return end
+            if distanceTo(action.toy.Platform.Position, true) > 12 then return end
+            gameApi:CacheUpdate()
+            if not self:Ready(action.toy, gameApi:Cache()) then return end
+            local pending = {kind = action.kind, tier = action.tier, expected = action.expected, started = os.time()}
+            ledger.pending = pending
+            if action.kind == "Star" then ledger.star[action.tier] = true end
+            if not self:Save() then
+                ledger.pending = nil
+                if action.kind == "Star" then ledger.star[action.tier] = nil end
+                return
+            end
+            self:Status("Obtaining " .. action.expected)
+            if action.kind == "Ant" then
+                inventory.time["Ant Pass"] = nil
+                doAntChallenge()
+            else
+                secureCall(gameApi.Toys, localPlayer, action.toy)
+                if action.tier == "Supreme" and localPlayer.CoreStats.Honey.Value > 5e11 then input:questionBox(false, 2) end
+                local deadline = os.clock() + 4
+                repeat
+                    if state.stop or not cfg.toys.prog then break end
+                    if self:TryAccept() then break end
+                    task.wait(0.15)
+                until os.clock() >= deadline
+            end
+            gameApi:CacheUpdate()
+            self:Sync(gameApi:Cache())
+            self:TryAccept()
+        end)
+        self.busy = false
+        if not ok and err ~= "return" then logger.warn("Amulet progression", err) end
+        return true
+    end
+end
+
 -- Progression policy: no game actions in this block.
 do
  local p={spentJelly=0,spentTreats=0,spentClouds=0,spentBeans=0}
@@ -66939,7 +67131,9 @@ end
 				farmSprouts()
 			end
 
-            if toys.prog then remoteData:Handle() end
+            if toys.prog then
+                if not state.amuletProgression:Step() then remoteData:Handle() end
+            end
 
 			local interrupt = toys.interrupt or state.conversions >= toys.conversions
 			local intwhitelist = toys.intwhitelist
@@ -69699,6 +69893,19 @@ do
     drawCatalog()
     redraw()
     folder.Toggle(true, true)
+end
+
+do
+    local folder = controls.progression.AddFolder("Amulet Progression", true)
+    folder.AddSwitch("Detect Amulets During Progression", nil, "progression", "amuletprogression")
+    folder.AddSwitch("Get Ant Amulet at 20 Bees", nil, "progression", "amuletant")
+    folder.AddSwitch("Get First Moon Amulet", nil, "progression", "amuletmoon")
+    folder.AddSwitch("Upgrade Star Amulet Once Per Tier", nil, "progression", "amuletstar", {
+        Tooltip = "Checks your equipped tier and generator requirements. Generates each new tier once and accepts the replacement. History is saved per account across configurations.",
+    })
+    state.amuletProgression.label = folder.AddLabel(state.amuletProgression.status)
+    state.amuletProgression.label.TextWrapped = true
+    state.amuletProgression.label.Size = UDim2.new(1, 0, 0, 38)
 end
 
 			local Progression = toys.AddFolder("Progression")
