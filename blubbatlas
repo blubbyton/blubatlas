@@ -66269,7 +66269,7 @@ do
             end
         end
         local mask = color == "Red" and "Fire Mask" or "Bubble Mask"
-        local finalMask = color == "Blue" and "Diamond Mask" or color == "Red" and "Demon Mask" or "Gummy Mask"
+        local finalMask = color == "Red" and "Demon Mask" or "Diamond Mask"
         local stages = {
             {bees = 5, gear = {"Backpack", "Magnet", "Belt Pocket", "Basic Boots"}},
             {bees = 10, gear = {"Canister", "Vacuum", "Compressor", "Super-Scooper", "Helmet"}},
