@@ -1644,6 +1644,7 @@ threads.Cancel = function(manager, threadId)
   if worker.treasureActive then worker:FinishTreasureRoute() end
   if worker.tween then worker.tween:Cancel();worker.tween=nil;state.fasttween=nil end
   worker.busy=false;worker.worker=nil
+  if threadId=="Hidden Item Route" then worker.hiddenRouteStarting=false;worker.cancelTreasures=true end
  end
 
  local amulets=state and state.amuletProgression
@@ -67049,6 +67050,12 @@ do
    end
   end
  end
+ function p:TreasureCharacter()
+  local character=localPlayer.Character
+  if not character then return nil,nil,nil end
+  return character:FindFirstChild("HumanoidRootPart"),character:FindFirstChildOfClass("Humanoid"),character
+ end
+
  function p:FinishTreasureRoute()
   if self.tween then pcall(function() self.tween:Cancel() end);self.tween=nil end
   if self.hiddenNoclip then pcall(function() self.hiddenNoclip:Disconnect() end);self.hiddenNoclip=nil end
@@ -67064,9 +67071,10 @@ do
    pcall(function()
     if humanoid.Parent then
      humanoid.AutoRotate=self.hiddenAutoRotate
-     if humanoid==getHumanoid() and getRootPart() then
-      humanoid:MoveTo(getRootPart().Position)
-      getRootPart().AssemblyLinearVelocity=Vector3.new(0,0,0)
+     local currentRoot,currentHumanoid=self:TreasureCharacter()
+     if humanoid==currentHumanoid and currentRoot then
+      humanoid:MoveTo(currentRoot.Position)
+      currentRoot.AssemblyLinearVelocity=Vector3.new(0,0,0)
      end
      if humanoid.Health>0 then humanoid:ChangeState(Enum.HumanoidStateType.Freefall) end
     end
@@ -67085,6 +67093,101 @@ do
   self:Status(state.stop and "Hidden items queued. Resume the macro to start." or "Hidden item route queued at tween speed 40")
  end
 
+ function p:StartProgressionIdle()
+  if threads:Get("Progression Idle") then return end
+  threads:Add("Progression Idle",function()
+   while task.wait(1) do
+    if not state or not cfg then break end
+    if configStore.ready and not threads:Get("Autofarm") and not state.stop then
+     if self.treasureQueued then self:Step()
+     elseif not state.amuletProgression:Step() and not state.amuletProgression.busy then self:Step();self:Materials() end
+    end
+   end
+  end)
+ end
+
+ function p:StartTreasures()
+  if self.hiddenRouteStarting or self.treasureActive then self:Status("Item route is already running");return end
+  local wasStopped=state.stop==true
+  local resume={}
+  threads:Cancel("Hidden Item Route")
+  self.hiddenRouteStarting=true
+  local paused={"Autofarm","fasttween","Auto Moon Amulet","Auto Star Amulet","Auto Royal Jelly","Auto Gifted Basic","Auto Mutations"}
+  for _,name in ipairs(paused) do
+   if threads:Get(name) then
+    threads:Cancel(name)
+    if name=="Autofarm" or name=="fasttween" then resume[name]=true
+    elseif controls[name] then controls[name].Set(false) end
+   end
+  end
+  -- Hive and amulet actions can also be running inside the idle progression task.
+  local owners={self.worker,state.amuletProgression and state.amuletProgression.worker}
+  for _,owner in pairs(owners) do
+   if owner and owner~=coroutine.running() then
+    local found=false
+    for key,worker in pairs(threads.list) do
+     if worker==owner then threads:Cancel(key);found=true;break end
+    end
+    if not found then pcall(function() task.cancel(owner) end) end
+   end
+  end
+  if self.treasureActive then self:FinishTreasureRoute() end
+  if state.amuletProgression then state.amuletProgression.busy=false;state.amuletProgression.worker=nil end
+  self.busy=true
+  self.hiveWork=false
+  self.cancelTreasures=false
+  self.treasureQueued=false
+  state.fasttween=nil
+  state.stop=nil
+  if controls["Stop Everything"] then controls["Stop Everything"].Set(false) end
+  local root,humanoid=self:TreasureCharacter()
+  if root and humanoid then
+   stopMovement()
+   for _,object in ipairs(root:GetChildren()) do
+    if object:IsA("AlignPosition") or object:IsA("AlignOrientation") then object:Destroy() end
+   end
+  end
+  if state.tweennoclip then state.tweennoclip:Disconnect();state.tweennoclip=nil end
+  self:Status("Starting item route at tween speed 40")
+  threads:Add("Hidden Item Route",function()
+   task.wait()
+   self.worker=coroutine.running()
+   local ok,err=pcall(function()
+    for attempt=1,4 do
+     local deadline=os.clock()+30
+     repeat
+      if state.stop or self.cancelTreasures then return end
+      local characterRoot,humanoid=self:TreasureCharacter()
+      if characterRoot and humanoid and humanoid.Health>0 then break end
+      self:Status("Item route: waiting for your character to respawn")
+      task.wait(0.1)
+     until os.clock()>=deadline
+     local before,humanoid=self:TreasureCharacter()
+     if not before or not humanoid or humanoid.Health<=0 then self:Status("Character is not ready. Press Start after respawning.");return end
+     self:CollectTreasures()
+     if state.stop or self.cancelTreasures then return end
+     if self:TreasureCharacter()==before and humanoid.Health>0 then return end
+    end
+   end)
+   self:FinishTreasureRoute()
+   self.busy,self.worker,self.hiddenRouteStarting=false,nil,false
+   threads.list["Hidden Item Route"]=nil
+   if not ok then self:Status("Item route stopped: "..tostring(err));logger.warn(err) end
+   if wasStopped then
+    if controls["Stop Everything"] then controls["Stop Everything"].Set(true) else state.stop=true end
+   end
+   self:StartProgressionIdle()
+   if not state.stop then
+    for name in pairs(resume) do
+     local control=controls[name=="fasttween" and "Run without autofarm" or name]
+     if name~="Autofarm" and control then control.Set(true) end
+    end
+    if cfg.autofarm.enabled and not threads:Get("Autofarm") then threads:Add("Autofarm",autofarmLoop) end
+   end
+  end)
+  self.worker=threads:Get("Hidden Item Route")
+ end
+
  function p:CancelTreasureRoute()
   self.cancelTreasures=true
   self.treasureQueued=false
@@ -67094,25 +67197,32 @@ do
 
  function p:CollectTreasures()
   self.treasureQueued=false
-  local folder=workspace:FindFirstChild("TreasureCollectibles")
-  if not folder then self:Status("Hidden item tokens have not loaded yet");return end
-  local root,humanoid=getRootPart(),getHumanoid()
-  local character=localPlayer.Character
+  local folders={}
+  local root,humanoid,character=self:TreasureCharacter()
   if not root or not humanoid or humanoid.Health<=0 or not character then return end
   local tokens,queued,attempts={},{},{}
   local function available(token)
-   return token.Parent~=nil and token:IsDescendantOf(folder) and token:IsA("BasePart") and token.Transparency<0.99
+   if not token.Parent or not token:IsA("BasePart") or token.Transparency>=0.99 then return false end
+   for _,folder in ipairs(folders) do if token:IsDescendantOf(folder) then return true end end
+   return false
   end
   local function scan()
-   for _,token in ipairs(folder:GetDescendants()) do
-    if token:IsA("BasePart") and available(token) and not queued[token] and (attempts[token] or 0)<2 then
-     queued[token]=true
-     table.insert(tokens,token)
+   folders={}
+   local function add(folder) if folder then table.insert(folders,folder) end end
+   add(workspace:FindFirstChild("TreasureCollectibles"))
+   add(workspace:FindFirstChild("Collectibles"))
+   if workspace.CurrentCamera then add(workspace.CurrentCamera:FindFirstChild("Collectibles")) end
+   for _,folder in ipairs(folders) do
+    for _,token in ipairs(folder:GetDescendants()) do
+     if token:IsA("BasePart") and available(token) and not queued[token] and (attempts[token] or 0)<2 then
+      queued[token]=true
+      table.insert(tokens,token)
+     end
     end
    end
   end
   scan()
-  if #tokens==0 then self:Status("No available hidden item tokens found");return end
+  if #tokens==0 then self:Status("No available item tokens found on this client");return end
   stopMovement()
   self.treasureActive=true
   self.hiddenHumanoid=humanoid
@@ -67156,7 +67266,7 @@ do
   local routeDeadline=os.clock()+600
   local speed=40*10 -- The macro's tween-speed slider uses ten studs/second per unit.
   while not state.stop and not self.cancelTreasures and os.clock()<routeDeadline do
-   if getRootPart()~=root or humanoid.Health<=0 or not root.Parent then break end
+   if self:TreasureCharacter()~=root or humanoid.Health<=0 or not root.Parent then break end
    if #tokens==0 then
     scan()
     if #tokens==0 then break end
@@ -67183,8 +67293,8 @@ do
    repeat
     task.wait(0.03)
    until os.clock()>=deadline or (root.Position-destination).Magnitude<=1.5 or not available(token)
-    or state.stop or self.cancelTreasures or humanoid.Health<=0 or getRootPart()~=root
-   if state.stop or self.cancelTreasures or humanoid.Health<=0 or getRootPart()~=root then break end
+    or state.stop or self.cancelTreasures or humanoid.Health<=0 or self:TreasureCharacter()~=root
+   if state.stop or self.cancelTreasures or humanoid.Health<=0 or self:TreasureCharacter()~=root then break end
    if (root.Position-destination).Magnitude<=4 then
     if not reachedTokens[token] then reachedTokens[token]=true;reached+=1 end
     -- Allow normal touch collection and the server's visibility update to arrive.
@@ -67195,7 +67305,7 @@ do
    queued[token]=nil
   end
   self:FinishTreasureRoute()
-  if self.cancelTreasures or state.stop or humanoid.Health<=0 or getRootPart()~=root then
+  if self.cancelTreasures or state.stop or humanoid.Health<=0 or self:TreasureCharacter()~=root then
    self:Status("Hidden item route stopped")
   elseif os.clock()>=routeDeadline then
    self:Status("Hidden item route time limit reached: "..collected.." collected")
@@ -71449,8 +71559,9 @@ do
  buying.AddButton("Cancel Queued Royal Jelly Purchase",function() p.jellyPurchaseQueued=false end)
  buying.AddLabel("Buy max can spend all available honey.")
  local items=tab.AddFolder("Hidden Items and Field Buffs",true)
- items.AddButton("Collect All Hidden Items",function() p:QueueTreasures() end)
- items.AddButton("Cancel Hidden Item Route",function() p:CancelTreasureRoute() end)
+ items.AddButton("Start",function() p:StartTreasures() end,90)
+ items.AddLabel("Start now from anywhere. Temporarily pauses the current task.")
+ items.AddButton("Stop",function() p:CancelTreasureRoute() end,90)
  items.AddSwitch("Auto Cloud Vial - No Clouds In Field",nil,"progression","cloud")
  items.AddSlider("Cloud Vial Budget Per Execution",nil,0,100,"progression","cloudbudget",{Left=true})
  items.AddSwitch("Auto Jellybean Sharing Buff",nil,"progression","beans",{Tooltip="Uses beans only with another player nearby in the same field. They still need to collect the beans to grant the sharing buff."})
@@ -71465,15 +71576,7 @@ do
  vicious.AddLabel("Claims its egg, then waits for a NEW purchased empty slot.")
  vicious.AddLabel("No hive slots are purchased automatically by this option.")
  p:Observe()
- threads:Add("Progression Idle",function()
-  while task.wait(1) do
-   if not state or not cfg then break end
-   if configStore.ready and not threads:Get("Autofarm") and not state.stop then
-    if p.treasureQueued then p:Step()
-    elseif not state.amuletProgression:Step() and not state.amuletProgression.busy then p:Step();p:Materials() end
-   end
-  end
- end)
+ p:StartProgressionIdle()
 end
 
 				local developer=controls.dev.AddFolder("Control Panel",true)
@@ -72316,7 +72419,7 @@ Are you sure you want to enable it?]])
 					tracked[trackedCategory][target] = nil
 				end
 
-				detectedFolder.AddSwitch("Run without autofarm", function(enabled)
+				controls["Run without autofarm"] = detectedFolder.AddSwitch("Run without autofarm", function(enabled)
 					if not enabled or not (not state.stop and not threads:Get("fasttween")) then
 						if not enabled then
 							threads:Cancel("fasttween")
