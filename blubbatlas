@@ -1254,31 +1254,19 @@ local connections = { list = {} }
 
 gameApi.SetupSecureCall = function()
 	if not secureCall then
-		secureCall = newcclosure(function(n, ...)
-			local Z, p
-			local q
-			threadCount += 1
-
-			threads.list[threadCount] = task.spawn(function(...)
-				setthreadidentity(5)
-
-				Z, p = pcall(function(...)
-					return table.pack(n(...))
-				end, ...)
-
-				q = true
-			end, ...)
-
-			while not q do
-				task.wait()
-			end
-
-			if not Z then
-				error(p)
-			end
-
-			return table.unpack(p)
-		end)
+		-- Keep game calls on this Luau thread: C closures plus immediate task.spawn
+		-- build a native call chain when game callbacks enter another API call.
+		secureCall = function(callback, ...)
+			local identity = getthreadidentity()
+			if identity == 5 then return callback(...) end
+			setthreadidentity(5)
+			local result = table.pack(xpcall(callback, function(err)
+				return debug.traceback(tostring(err), 2)
+			end, ...))
+			setthreadidentity(identity)
+			if not result[1] then error(result[2], 0) end
+			return table.unpack(result, 2, result.n)
+		end
 	end
 end
 
