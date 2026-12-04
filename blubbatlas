@@ -66361,6 +66361,10 @@ do
                 if counts[candidate] >= bees * 0.6 then color = candidate end
             end
         end
+        local detected=state.autoProgression and state.autoProgression.Snapshot and state.autoProgression:Snapshot(data)
+        if detected then color=detected.profile=="Red Hive" and "Red" or detected.profile=="White Hive" and "White" or "Blue" end
+        if color=="Mixed" then color="Blue" end
+        local endgameTool=color=="Red" and "Dark Scythe" or color=="White" and "Gummyballer" or "Tide Popper"
         local mask = color == "Red" and "Fire Mask" or "Bubble Mask"
         local finalMask = color == "Red" and "Demon Mask" or "Diamond Mask"
         local stages = {
@@ -66371,9 +66375,8 @@ do
             {bees = 30, gear = {"Porcelain Dipper", "Porcelain Port-O-Hive", "Elite Blue Guard", "Elite Red Guard", mask}},
             {bees = 35, gear = {"Honeycomb Belt", "Golden Gushers", "Petal Belt"}},
             {bees = 40, gear = {finalMask, "Diamond Drenchers", "Coconut Canister", "Coconut Clogs"}},
-            {bees = 45, gear = {"The Supreme Saturator", "Gummy Boots", "Coconut Belt"}},
-            {bees = 50, gear = color == "Blue" and {"Tide Popper"} or color == "Red" and {"Dark Scythe"}
-                or color == "White" and {"Gummyballer"} or {}},
+            {bees = 45, gear = {"The Supreme Saturator", endgameTool, "Gummy Boots", "Coconut Belt"}},
+            {bees = 50, gear = {}},
         }
         local steps, seen = {}, {}
         for _, stage in ipairs(stages) do
@@ -66534,6 +66537,10 @@ do
   return math.clamp(value,low,high)
  end
  function planner:Enabled() return cfg.progression.adaptive==true end
+ function planner:EndgameTool(snapshot)
+  local profile=snapshot and snapshot.profile or cfg.progression.adaptiveprofile
+  return profile=="Red Hive" and "Dark Scythe" or profile=="White Hive" and "Gummyballer" or "Tide Popper"
+ end
  function planner:Allowed(field)
   local c=cfg.progression
   if not availableFields[field] then return false end
@@ -66659,7 +66666,8 @@ do
   local builder=state.routeBuilder
   local honey=localPlayer.CoreStats.Honey.Value
   local mask=snapshot.color=="Red" and "Demon Mask" or "Diamond Mask"
-  local tool=snapshot.color=="Red" and "Dark Scythe" or snapshot.color=="White" and "Gummyballer" or "Tide Popper"
+  local tool=self:EndgameTool(snapshot)
+  self.targetTool=tool
   local stages={
    {0,{"Basic Boots","Backpack","Magnet"}},
    {10,{"Honey Dipper","Port-O-Hive","Hiking Boots","Belt Bag"}},
@@ -66669,7 +66677,8 @@ do
    {35,{"Petal Belt",mask,"Diamond Drenchers"}},
    {40,{"Coconut Canister","Coconut Clogs"}},
    {45,{"The Supreme Saturator"}},
-   {50,{tool,"Hydroponic Planter","Petal Planter","Coconut Belt"}},
+   {35,{tool}},
+   {50,{"Hydroponic Planter","Petal Planter","Coconut Belt"}},
   }
   local candidates,seen={},{ }
   for _,stage in ipairs(stages) do
@@ -66713,6 +66722,7 @@ do
   local goal=self.active and (self.active.step.Item or ("Reach "..self.active.step.Count.." bees")) or "Gear route complete; continue hive goals"
   self.status=snapshot.profile.." · "..snapshot.stage.." · "..snapshot.bees.." bees · avg level "..string.format("%.1f",snapshot.average).." · gifted types "..snapshot.gifted.."\nNext: "..goal
   if self.active then self.status..=" — "..self.active.reason end
+  self.status..="\nEndgame tool: "..tool..(builder:Complete({Kind="Gear",Item=tool},data,snapshot.bees) and " (owned)" or " (purchase requirements still apply)")
   if not snapshot.ready and snapshot.profile~="Blue Hive" then self.status..="\nBuild income and levels before the final "..snapshot.profile.." transition." end
   if snapshot.profile=="Guiding Alt" then self.status..="\nGuiding Star requires its amulet passive; reserved fields are avoided for normal farming and materials." end
   return self.active
@@ -66729,6 +66739,7 @@ do
    if self.label then self.label.Text=self.status end
    if self.guideLabel then self.guideLabel.Text=self.guideStatus end
    if self.hiveLabel then self.hiveLabel.Text=self:HiveSummary() end
+   self:UpdateBeePreview(state.hiveProgression,self.snapshot.cells)
   end)
   if not ok then self.status="Planner waiting for game data; farming can continue.";logger.warn(err) end
  end
@@ -66744,7 +66755,7 @@ do
   if step.Kind=="Bees" then return {{Type="Bees",Data=step.Count}} end
   return {{Type="Bees",Data=bees},{Type="Purchase",Data={step.Item},Craft=step.Craft,BlenderTickets=step.Tickets}}
  end
- function planner:HiveGoals()
+ function planner:HiveGoals(cells)
   local s=self.snapshot
   if not s then return {},nil end
   if not s.ready then return {Frosty=4,Bubble=4,Music=3,Baby=2,Shocked=1},nil end
@@ -66762,17 +66773,17 @@ do
   for kind,count in pairs(selected[1]) do goals[kind]=count;total+=count end
   local protected=0
   local p=state.hiveProgression
-  for _,cell in ipairs(s.cells) do
+  for _,cell in ipairs(cells or s.cells) do
    if not goals[cell.bee.Type] then
     if p:Protected(cell.bee) then protected+=1 else normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
    end
   end
   for kind,count in pairs(normal) do protected+=math.min(count,p:Quota(kind,false)) end
-  local space=math.max(0,s.bees-protected)
+  local space=math.max(0,#(cells or s.cells)-protected)
   if total>space then for kind,count in pairs(goals) do goals[kind]=math.floor(count*space/total) end end
   local assigned=0;for _,count in pairs(goals) do assigned+=count end
   goals[selected[2]]+=math.max(0,space-assigned)
-  return goals,selected[2]
+  return goals,selected[2],selected[1]
  end
  function planner:HiveSummary()
   local goals=self:HiveGoals();local parts={}
@@ -66780,29 +66791,62 @@ do
   table.sort(parts)
   return "Target hive: "..table.concat(parts,", ")..". Gifted, event and mythic bees stay protected; uses your existing jelly budget/reserve."
  end
+ function planner:SelectReplacement(p,cells,mode)
+  local goals,primary,requested=self:HiveGoals(cells)
+  local counts,normal={},{}
+  for _,cell in ipairs(cells) do
+   counts[cell.bee.Type]=(counts[cell.bee.Type] or 0)+1
+   if not p:Gifted(cell.bee) then normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
+  end
+  local wanted,need,bestNeed
+  for kind,goal in pairs(goals) do
+   local deficit=goal-(counts[kind] or 0)
+   if deficit>0 then
+    local weight=deficit/goal+(kind==primary and 2 or 0)
+    if not bestNeed or weight>bestNeed or weight==bestNeed and kind<wanted then wanted,need,bestNeed=kind,deficit,weight end
+   end
+  end
+  if not wanted and requested then
+   for kind,goal in pairs(requested) do
+    local deficit=goal-(counts[kind] or 0)
+    if deficit>0 and (not wanted or kind==primary or deficit>need and wanted~=primary) then wanted,need=kind,deficit end
+   end
+  end
+  if mode then wanted=mode=="SSA" and "a new gifted bee type" or "configured color goals" end
+  if not wanted then return nil,nil,"Target hive counts are met." end
+  local chosen,best
+  for _,cell in ipairs(cells) do
+   local kind=cell.bee.Type
+   local surplus=(counts[kind] or 0)-(goals[kind] or 0)
+   if not p:Protected(cell.bee) and (mode or surplus>0) and (normal[kind] or 0)>p:Quota(kind,false) then
+    local score=((goals[kind] or 0)==0 and 3000 or 0)+math.min(50,surplus)*30-(tonumber(cell.bee.Lvl) or 1)*25
+    if kind=="Basic" then score+=100 end
+    if cfg.progression.prioritytypes[kind] then score-=250 end
+    if not best or score>best or score==best and cell.id<chosen.id then chosen,best=cell,score end
+   end
+  end
+  local goal=mode and wanted or (need.." "..wanted)
+  if not chosen then return nil,wanted,"Need "..goal.."; remaining bees are protected or within keep counts." end
+  return chosen,wanted,"Change "..chosen.bee.Type.." at "..chosen.id.."; need "..goal.."."
+ end
+ function planner:UpdateBeePreview(p,cells,mode)
+  if not mode and cfg.progression.ssa and self.snapshot and self.snapshot.gifted<40 and not self.snapshot.ssa then mode="SSA" end
+  local cell,wanted,message=self:SelectReplacement(p,cells,mode)
+  self.nextBeeCell,self.wantedBee,self.beeDecision=cell and cell.id or nil,wanted,message
+  if self.beeLabel then self.beeLabel.Text="Automatic bee selection: "..message end
+  return cell
+ end
  function planner:BuildHive(p,cells)
   if not self:Enabled() or not cfg.toys.prog or not cfg.progression.adaptivehive then return false end
   self:Tick()
   if not self.snapshot then return false end
   if p.editTarget or cfg.progression.ssa and self.snapshot.gifted<40 and not self.snapshot.ssa then return false end
-  local goals=self:HiveGoals()
   local profile=cfg.progression.adaptiveprofile
   local function keepGoing()
    return self:Enabled() and cfg.toys.prog and cfg.progression.adaptivehive and cfg.progression.adaptiveprofile==profile and not p.editTarget
   end
   return p:JellySession(function(current)
-   local counts,normal={},{}
-   for _,cell in ipairs(current) do
-    counts[cell.bee.Type]=(counts[cell.bee.Type] or 0)+1
-    if not p:Gifted(cell.bee) then normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
-   end
-   local missing=false
-   for kind,count in pairs(goals) do if (counts[kind] or 0)<count then missing=true end end
-   if not missing then return nil end
-   for _,cell in ipairs(current) do
-    local kind=cell.bee.Type
-    if not p:Protected(cell.bee) and (counts[kind] or 0)>(goals[kind] or 0) and (normal[kind] or 0)>p:Quota(kind,false) then return cell end
-   end
+   return self:UpdateBeePreview(p,current)
   end,keepGoing)
  end
  function planner:LevelGoal(cell)
@@ -67796,6 +67840,7 @@ do
       local count=0;for _ in pairs(self.account.gifted) do count+=1 end
       local discovered=gameApi:Cache("DiscGiftTypes") or {};local known=0;for _,value in pairs(discovered) do if value then known+=1 end end
       if not (c.ssa and math.max(count,known)<40 and not self:SSAReady() or c.prefercolor and self:NeedsColor(current)) then return nil end
+      if state.autoProgression.UpdateBeePreview then return state.autoProgression:UpdateBeePreview(self,current,c.ssa and "SSA" or "Color") end
       return self:Replacement(current)
      end,function() return state.autoProgression:Enabled() and cfg.toys.prog and not self.editTarget end)
     elseif cell then self:CellAction(cell,"RoyalJelly",1) else self:Status("No unprotected surplus bee to replace") end
@@ -70431,6 +70476,13 @@ do
     controls["Auto Progression"] = folder.AddSwitch("Auto Progression", nil, "toys", "prog")
     folder.AddButton("Auto-detect route", function()
         local accepted, message = builder:DetectRoute()
+        if accepted then
+            state.hiveProgression.editTarget=nil
+            if controls["Build Target Hive"] then controls["Build Target Hive"].Set(true) else cfg.progression.adaptivehive=true end
+            if controls["Adaptive Progression"] then controls["Adaptive Progression"].Set(true) else cfg.progression.adaptive=true;cfg.toys.prog=true;saveConfig() end
+            state.autoProgression:Tick(true)
+            message="Detected gear and bee replacements. "..(state.autoProgression.status or message)
+        end
         ui.Notify("Auto-detect Route", message)
     end, 180)
     local anchor = folder.AddLabel("")
@@ -70658,7 +70710,7 @@ do
  end,"progression","adaptive",{Tooltip="Detects this account's stage and ranks gear / bee expansion using guide advice, actual game costs and what you own. Your manual route stays saved."})
  folder.AddDropdown("Build This Account As",planner.profiles,nil,function() planner.nextPlan=0 end,"progression","adaptiveprofile")
  folder.AddSwitch("Use Website Guidance",function() planner.nextPlan=0 end,"progression","adaptiveonline",{Tooltip="Checks the listed progression websites in the background, at most every 6 hours. Uses built-in recommendations if they cannot be read. Website text is never executed."})
- folder.AddSwitch("Build Target Hive",nil,"progression","adaptivehive",{Tooltip="Uses the existing Royal Jelly budget/reserve and protected-bee rules. Rare rolls are random; it never replaces gifted, mythic or event bees."})
+ controls["Build Target Hive"]=folder.AddSwitch("Build Target Hive",nil,"progression","adaptivehive",{Tooltip="Uses the existing Royal Jelly budget/reserve and protected-bee rules. Rare rolls are random; it never replaces gifted, mythic or event bees."})
  folder.AddLabel("Royal Jelly stays at the hive and uses the normal 0.3-second roll interval. Each bee and resource limit is checked before rolling.")
  folder.AddSlider("Royal Jelly Budget Per Execution",nil,0,1000000,"progression","jellybudget",{Left=true})
  folder.AddSlider("Royal Jelly Reserve",nil,0,1000000,"progression","jellyreserve",{Left=true})
@@ -70668,6 +70720,7 @@ do
  planner.label=folder.AddLabel("Enable Adaptive Progression to detect your stage.")
  planner.guideLabel=folder.AddLabel(planner.guideStatus)
  planner.hiveLabel=folder.AddLabel("Hive goals appear after detecting your current bees.")
+ planner.beeLabel=folder.AddLabel("Automatic bee selection: scans your hive; no cell selection needed.")
  folder.AddButton("Recheck My Progression",function() planner.nextPlan=0;planner:Tick(true) end,180)
  folder.AddButton("Refresh Websites",function()
   if not planner:Enabled() or not cfg.progression.adaptiveonline then ui.Notify("Progression","Enable Adaptive Progression and Use Website Guidance first.");return end
