@@ -1434,6 +1434,30 @@ function configStore:Import(value)
 	for _,key in ipairs({"url","graphurl","key","disconnectid"}) do result.webhook[key]=cfg.webhook[key] end
 	return result
 end
+function configStore:ResetCurrent(expectedConfig)
+	assert(not self.resetting, "Settings are already being reset")
+	assert(type(self.defaults) == "table", "Default settings are not ready")
+	local name = state.config
+	assert(type(name) == "string" and name ~= "" and not name:find("[/\\:]") and name == expectedConfig,
+		"The active config changed. Open Reset Settings again.")
+	local previousReady, previousEncoded, previousMemory = self.ready, self.lastEncoded, _G.AtlasByBlubConfig
+	self.ready, self.resetting = false, true
+	local ok, err = pcall(function()
+		self:Write("atlas/" .. name .. ".json", self:Clone(self.defaults))
+		local pointer = "atlas-" .. localPlayer.Name .. ".json"
+		writefile(pointer, name .. ".json")
+		assert(readfile(pointer) == name .. ".json", "Config selection could not be saved")
+	end)
+	if not ok then
+		self.ready, self.resetting, self.lastEncoded = previousReady, false, previousEncoded
+		_G.AtlasByBlubConfig = previousMemory
+		error(err, 0)
+	end
+	-- Keep old controls and the startup flush from saving the old values during reload.
+	_G.AtlasByBlubRequestedConfig = name .. ".json"
+	return name
+end
+
 configStore.customKeys={
  toys={"routebuilder"},
  dev={"showpanel"},
@@ -5131,6 +5155,80 @@ do
 		threads:Add("Tooltip", function()
 			task.wait(4)
 			ImageLabel5:Destroy()
+		end)
+	end
+
+	ui.ConfirmResetSettings = function()
+		if ScreenGui:FindFirstChild("ResetSettingsConfirmation") then return end
+		local configName = state.config
+		local overlay = Instance.new("TextButton")
+		overlay.Name = "ResetSettingsConfirmation"
+		overlay.Text = ""
+		overlay.AutoButtonColor = false
+		overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+		overlay.BackgroundTransparency = 0.4
+		overlay.BorderSizePixel = 0
+		overlay.Size = UDim2.new(1, 0, 1, 0)
+		overlay.Active, overlay.Modal, overlay.ZIndex = true, true, 100
+		overlay.Parent = ScreenGui
+		local dialog = uiParts.modal:Clone()
+		dialog.Box:Destroy()
+		dialog.Name = "ResetSettingsDialog"
+		dialog.AnchorPoint = Vector2.new(0.5, 0.5)
+		dialog.Position = UDim2.new(0.5, 0, 0.5, 0)
+		dialog.Size = UDim2.new(0, 320, 0, 220)
+		dialog.ZIndex, dialog.Parent = 101, overlay
+		local function label(name, text, top, height)
+			local item = uiParts.label:Clone()
+			item.Name, item.Text = name, text
+			item.Position = UDim2.new(0, 16, 0, top)
+			item.Size = UDim2.new(1, -32, 0, height)
+			item.TextWrapped = true
+			item.TextXAlignment = Enum.TextXAlignment.Center
+			item.ZIndex, item.Parent = 102, dialog
+			return item
+		end
+		label("Title", "Reset Settings", 12, 24).TextSize = 16
+		label("Question", "Are you sure you want to clear all settings?", 45, 42)
+		label("Description", "Resets every setting in \"" .. configName .. "\" to defaults, saves it, and reloads Atlas.", 92, 56)
+		local yes = uiParts.button:Clone()
+		yes.Name, yes.Text = "Yes", "Yes"
+		yes.Position, yes.Size = UDim2.new(0.5, -132, 1, -48), UDim2.new(0, 124, 0, 30)
+		yes.ZIndex, yes.Parent = 102, dialog
+		local no = dialog.Close
+		no.Name, no.Text = "No", "No"
+		no.Position, no.Size = UDim2.new(0.5, 8, 1, -48), UDim2.new(0, 124, 0, 30)
+		no.ZIndex = 102
+		local busy = false
+		no.Activated:Connect(function()
+			if not busy then overlay:Destroy() end
+		end)
+		yes.Activated:Connect(function()
+			if busy then return end
+			busy = true
+			yes.Text = "Resetting..."
+			-- Fetch and compile before touching saved settings, so a download failure is harmless.
+			local fetched, reload = pcall(function()
+				local run, err = loadstring(game:HttpGet("https://raw.githubusercontent.com/blubbyton/blubatlas/main/blubbatlas"))
+				assert(run, err)
+				return run
+			end)
+			if not fetched then
+				busy, yes.Text = false, "Yes"
+				ui.Notify("Reset Settings", "Could not load Atlas. Your settings were not changed.")
+				return
+			end
+			local reset, err = pcall(function() configStore:ResetCurrent(configName) end)
+			if not reset then
+				busy, yes.Text = false, "Yes"
+				ui.Notify("Reset Settings", "Could not save the reset: " .. tostring(err))
+				return
+			end
+			state.stop = true
+			pcall(function() threads:Cancel("Autofarm") end)
+			overlay:Destroy()
+			local loaded, loadError = pcall(reload)
+			if not loaded then warn("atlas by blub: settings reset and saved; re-execute Atlas to finish reloading: " .. tostring(loadError)) end
 		end)
 	end
 
@@ -68172,6 +68270,7 @@ if not isfolder("atlas") then
 	makefolder("atlas")
 end
 
+configStore.defaults = configStore:Clone(cfg)
 writefile("atlas/default.json", HttpService:JSONEncode(cfg))
 
 do
@@ -71382,6 +71481,9 @@ more accurate dodging]],
 						end
 					end
 				end, 175)
+
+				Settings.AddButton("Reset Settings", function() ui.ConfirmResetSettings() end, 110)
+				Settings.AddLabel("Reset all current config settings to defaults. Requires Yes confirmation.")
 
 				Settings.AddButton("Delete Config", function()
 					if not isfile("atlas/" .. config2 .. ".json") then
