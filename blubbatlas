@@ -1656,7 +1656,7 @@ threads.Cancel = function(manager, threadId)
  if thread and worker and worker.worker==thread then
   if worker.treasureActive then worker:FinishTreasureRoute() end
   if worker.tween then worker.tween:Cancel();worker.tween=nil;state.fasttween=nil end
-  worker.busy=false;worker.worker=nil
+  worker.busy=false;worker.worker=nil;worker.jellyWork=false;worker.hiveWork=false
   if threadId=="Hidden Item Route" then worker.hiddenRouteStarting=false;worker.cancelTreasures=true end
  end
 
@@ -43771,7 +43771,7 @@ do
 						gameApi:CacheSet("Honeycomb", honeycombData)
 						gameApi:CacheSet("DiscoveredBees", discoveredBees)
 						gameApi:CacheSet({ "Totals", "EggUses" }, eggUses)
-						task.wait(0.3)
+						task.wait(state.hiveProgression.jellyInterval)
 						if not (not cfg.hive.stoprjgifted or not cell:FindFirstChild("GiftedCell")) then
 							break
 						end
@@ -66335,6 +66335,10 @@ do
     end
 
     function builder:DetectRoute()
+        if state.autoProgression and state.autoProgression:Enabled() then
+            state.autoProgression:Tick(true)
+            return state.autoProgression.snapshot~=nil,state.autoProgression.status or "Waiting for game data."
+        end
         local data = gameApi:Cache()
         if type(data) ~= "table" or type(data.Honeycomb) ~= "table" then
             return false, "Hive data is not available yet."
@@ -66736,6 +66740,7 @@ do
   local bees=self.snapshot and self.snapshot.bees or state.bees or 0
   if not active then return {{Type="Bees",Data=bees}} end
   local step=active.step
+  state.routeBuilder:Status("Adaptive "..self.snapshot.profile.." · "..(step.Item or ("Reach "..step.Count.." bees")))
   if step.Kind=="Bees" then return {{Type="Bees",Data=step.Count}} end
   return {{Type="Bees",Data=bees},{Type="Purchase",Data={step.Item},Craft=step.Craft,BlenderTickets=step.Tickets}}
  end
@@ -66782,36 +66787,23 @@ do
   if p.editTarget or cfg.progression.ssa and self.snapshot.gifted<40 and not self.snapshot.ssa then return false end
   local goals=self:HiveGoals()
   local profile=cfg.progression.adaptiveprofile
-  local didWork=false
-  local deadline=os.clock()+3
-  -- A bounded hive session avoids walking back into the field after every jelly.
-  for roll=1,50 do
-   if state.stop or cfg.rbc and cfg.rbc.enabled or not self:Enabled() or not cfg.toys.prog
-    or not cfg.progression.adaptivehive or cfg.progression.adaptiveprofile~=profile or os.clock()>=deadline then break end
+  local function keepGoing()
+   return self:Enabled() and cfg.toys.prog and cfg.progression.adaptivehive and cfg.progression.adaptiveprofile==profile and not p.editTarget
+  end
+  return p:JellySession(function(current)
    local counts,normal={},{}
-   for _,cell in ipairs(cells) do
+   for _,cell in ipairs(current) do
     counts[cell.bee.Type]=(counts[cell.bee.Type] or 0)+1
     if not p:Gifted(cell.bee) then normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
    end
    local missing=false
    for kind,count in pairs(goals) do if (counts[kind] or 0)<count then missing=true end end
-   if not missing then break end
-   local eggs=gameApi:Cache("Eggs") or {}
-   if p.spentJelly>=cfg.progression.jellybudget or (eggs.RoyalJelly or 0)<=cfg.progression.jellyreserve then break end
-   local chosen
-   for _,cell in ipairs(cells) do
+   if not missing then return nil end
+   for _,cell in ipairs(current) do
     local kind=cell.bee.Type
-    if not p:Protected(cell.bee) and (counts[kind] or 0)>(goals[kind] or 0) and (normal[kind] or 0)>p:Quota(kind,false) then chosen=cell;break end
+    if not p:Protected(cell.bee) and (counts[kind] or 0)>(goals[kind] or 0) and (normal[kind] or 0)>p:Quota(kind,false) then return cell end
    end
-   if not chosen or not p:CellAction(chosen,"RoyalJelly",1) then break end
-   didWork=true;self.nextPlan=0
-   local live=gameApi:Cache("Honeycomb")
-   local bee=live and live["x"..chosen.x] and live["x"..chosen.x]["y"..chosen.y]
-   if not bee or p:Protected(bee) or (goals[bee.Type] or 0)>(counts[bee.Type] or 0) then break end
-   task.wait(0.03)
-   cells=p:Cells(gameApi:Cache("Honeycomb"))
-  end
-  return didWork
+  end,keepGoing)
  end
  function planner:LevelGoal(cell)
   if not self:Enabled() or not cfg.toys.prog or not cfg.progression.autolevel then return 1 end
@@ -67226,7 +67218,7 @@ do
   if distanceTo(pos,true)>9 then goTo(pos,"Progression: Hive") end
   return not state.stop and distanceTo(pos,true)<=9
  end
- function p:CellAction(cell,item,amount)
+ function p:CellAction(cell,item,amount,jellySession)
   local stock=gameApi:Cache("Eggs") or {}
   if (stock[item] or 0)<amount then self:Status("Not enough "..item);return false end
   if item=="RoyalJelly" and (self.spentJelly>=cfg.progression.jellybudget or stock[item]<=cfg.progression.jellyreserve) then self:Status("Royal Jelly limit reached");return false end
@@ -67258,9 +67250,47 @@ do
   if discovered then gameApi:CacheSet("DiscoveredBees",discovered) end
   if eggUses then gameApi:CacheSet({"Totals","EggUses"},eggUses) end
   self:Status(item.." used at "..cell.id)
-  self:Observe()
+  local after=honeycomb and honeycomb["x"..cell.x] and honeycomb["x"..cell.x]["y"..cell.y]
+  if not jellySession or item~="RoyalJelly" or after and self:Gifted(after) then self:Observe() end
   return true
  end
+ p.jellyInterval=0.3
+ function p:JellySession(choose,keepGoing)
+  local didWork,failed=false,false
+  self.jellyWork=false
+  local function active()
+   local character=localPlayer.Character
+   local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+   return not state.stop and not cfg.rbc.enabled and state.hive and humanoid and humanoid.Health>0 and keepGoing()
+  end
+  local function nextCell()
+   local eggs=gameApi:Cache("Eggs") or {}
+   if self.spentJelly>=cfg.progression.jellybudget or (eggs.RoyalJelly or 0)<=cfg.progression.jellyreserve then return nil end
+   return choose(self:Cells(gameApi:Cache("Honeycomb")))
+  end
+  local deadline=os.clock()+10
+  for roll=1,100 do
+   if not active() or not nextCell() then break end
+   local delay=(self.nextJellyAt or 0)-os.clock()
+   if delay>0 then task.wait(delay) end
+   if not active() then break end
+   -- Re-read after yielding: an updated bee, budget or stop control wins over the queued roll.
+   local cell=nextCell()
+   if not cell then break end
+   if not self:CellAction(cell,"RoyalJelly",1,true) then failed=true;break end
+   didWork=true
+   self.nextJellyAt=os.clock()+self.jellyInterval
+   if os.clock()>=deadline then break end
+  end
+  if not failed and active() and nextCell() then
+   self.jellyWork=true
+   self.nextAction=0
+  end
+  self.hiveWork=self.jellyWork
+  if didWork then self:Observe() end
+  return didWork
+ end
+
  function p:Feed(cell,cells)
   local c=cfg.progression
   local eggs=gameApi:Cache("Eggs") or {}
@@ -67503,10 +67533,10 @@ do
  function p:StartProgressionIdle()
   if threads:Get("Progression Idle") then return end
   threads:Add("Progression Idle",function()
-   while task.wait(1) do
+   while task.wait(self.jellyWork and 0 or 1) do
     if not state or not cfg then break end
     if configStore.ready and not threads:Get("Autofarm") and not state.stop then
-     if self.treasureQueued then self:Step()
+     if self.treasureQueued or self.jellyWork then self:Step()
      elseif not state.amuletProgression:Step() and not state.amuletProgression.busy then self:Step();self:Materials() end
     end
    end
@@ -67721,10 +67751,12 @@ do
   end
  end
  function p:Step()
+  if self.jellyWork and (state.stop or cfg.rbc.enabled or not state.hive or not cfg.progression.adaptive or not cfg.toys.prog) then self.jellyWork=false;self.hiveWork=false end
   if self.busy or state.stop or state.fasttween or os.clock()<(self.nextAction or 0) then return end
   if not self.treasureQueued and (cfg.rbc.enabled or not state.hive) then return end
   for _,name in ipairs({"Auto Royal Jelly","Auto Gifted Basic","Auto Mutations","Auto Star Amulet","Auto Moon Amulet"}) do if threads:Get(name) then return end end
   self.busy=true;self.worker=coroutine.running();self.nextAction=os.clock()+1
+  self.jellyWork=false
   local ok,err=pcall(function()
    if self.treasureQueued then self:CollectTreasures();return end
    local cells=self:Observe();local c=cfg.progression
@@ -67735,7 +67767,21 @@ do
     if self:BuyJelly() then self.hiveWork=true;return end
     self.hiveWork=false
    if self.editTarget then
-    local job=self.editTarget;local chosen
+    local job=self.editTarget
+    if state.autoProgression and state.autoProgression:Enabled() and cfg.toys.prog then
+     self:JellySession(function(current)
+      for _,cell in ipairs(current) do
+       if cell.id==job.id then
+        if cell.bee.Type==job.kind and self:Gifted(cell.bee)==job.gifted then self.editTarget=nil;self:Status("Target bee reached");return nil end
+        if self:Protected(cell.bee) then self.editTarget=nil;self:Status("Stopped on protected gifted, mythic or event bee");return nil end
+        return cell
+       end
+      end
+      self.editTarget=nil;return nil
+     end,function() return self.editTarget==job and state.autoProgression:Enabled() and cfg.toys.prog end)
+     return
+    end
+    local chosen
     for _,cell in ipairs(cells) do if cell.id==job.id then chosen=cell;break end end
     if not chosen then self.editTarget=nil;self:Status("Select an occupied bee to roll");return end
     if chosen.bee.Type==job.kind and self:Gifted(chosen.bee)==job.gifted then self.editTarget=nil;self:Status("Target bee reached");return end
@@ -67745,14 +67791,21 @@ do
    local observed=0;for _ in pairs(self.account.gifted) do observed+=1 end
    if c.ssa and observed<40 and not self:SSAReady() or c.prefercolor and self:NeedsColor(cells) then
     local cell=self:Replacement(cells)
-    if cell then self:CellAction(cell,"RoyalJelly",1) else self:Status("No unprotected surplus bee to replace") end
+    if state.autoProgression and state.autoProgression:Enabled() and cfg.toys.prog then
+     self:JellySession(function(current)
+      local count=0;for _ in pairs(self.account.gifted) do count+=1 end
+      local discovered=gameApi:Cache("DiscGiftTypes") or {};local known=0;for _,value in pairs(discovered) do if value then known+=1 end end
+      if not (c.ssa and math.max(count,known)<40 and not self:SSAReady() or c.prefercolor and self:NeedsColor(current)) then return nil end
+      return self:Replacement(current)
+     end,function() return state.autoProgression:Enabled() and cfg.toys.prog and not self.editTarget end)
+    elseif cell then self:CellAction(cell,"RoyalJelly",1) else self:Status("No unprotected surplus bee to replace") end
    end
   end)
   if self.treasureActive then self:FinishTreasureRoute() end
   if self.tween then self.tween:Cancel();self.tween=nil;state.fasttween=nil end
   self.busy=false;self.worker=nil
-	self.hiveWork=false
-  if not ok then self.nextAction=os.clock()+10;self:Status("Progression paused: "..tostring(err));logger.warn(err) end
+	self.hiveWork=self.jellyWork==true
+  if not ok then self.jellyWork=false;self.hiveWork=false;self.nextAction=os.clock()+10;self:Status("Progression paused: "..tostring(err));logger.warn(err) end
  end
 end
 
@@ -68314,7 +68367,8 @@ end
 				end
 
 				local n, O = pcall(function()
-					if state.hiveProgression.treasureQueued or not state.amuletProgression:Step() then state.hiveProgression:Step() end
+					if state.hiveProgression.treasureQueued or state.hiveProgression.jellyWork or not state.amuletProgression:Step() then state.hiveProgression:Step() end
+                    if state.hiveProgression.jellyWork then return end
 					if puffChase.findOverride() then
 						closePopups()
 						farmPuffshroom()
@@ -70373,6 +70427,7 @@ which bees and get all 3 targets if
 do
     local builder = state.routeBuilder
     local folder = controls.progression.AddFolder("Route Builder")
+    controls.routeBuilderFolder=folder
     controls["Auto Progression"] = folder.AddSwitch("Auto Progression", nil, "toys", "prog")
     folder.AddButton("Auto-detect route", function()
         local accepted, message = builder:DetectRoute()
@@ -70460,7 +70515,10 @@ do
     end
     local enable = button(host, "", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 30), function()
         config = builder:Config()
-        config.enabled = not config.enabled
+        if cfg.progression.adaptive then
+            config.enabled=true
+            if controls["Adaptive Progression"] then controls["Adaptive Progression"].Set(false) else cfg.progression.adaptive=false end
+        else config.enabled = not config.enabled end
         changed()
     end)
     builder.statusLabel = text(host, builder.status, 2, 36, 1, 35)
@@ -70524,8 +70582,8 @@ do
 
     redraw = function()
         config = builder:Config()
-        enable.Text = (config.enabled and "[x] " or "[ ] ") .. "Use this ordered route"
-        enable.BackgroundColor3 = config.enabled and Color3.fromRGB(35, 84, 73) or panel
+        enable.Text = (config.enabled and not cfg.progression.adaptive and "[x] " or "[ ] ") .. "Use this ordered route"
+        enable.BackgroundColor3 = config.enabled and not cfg.progression.adaptive and Color3.fromRGB(35, 84, 73) or panel
         for _, child in ipairs(list:GetChildren()) do if child:IsA("Frame") then child:Destroy() end end
         empty.Visible = #config.steps == 0
         local data = gameApi:Cache()
@@ -70590,15 +70648,20 @@ end
 
 do
  local planner=state.autoProgression
- local folder=controls.progression.AddFolder("Adaptive Progression",true)
- folder.AddSwitch("Adaptive Progression",function(enabled)
+ local folder=controls.routeBuilderFolder
+ folder.AddLabel("Adaptive Progression and Fast Royal Jelly")
+ controls["Adaptive Progression"]=folder.AddSwitch("Adaptive Progression",function(enabled)
   if enabled and controls["Auto Progression"] and not cfg.toys.prog then controls["Auto Progression"].Set(true) end
   planner.nextPlan=0
   if enabled then planner:Tick(true) end
+  if state.routeBuilder.Render then task.defer(state.routeBuilder.Render) end
  end,"progression","adaptive",{Tooltip="Detects this account's stage and ranks gear / bee expansion using guide advice, actual game costs and what you own. Your manual route stays saved."})
  folder.AddDropdown("Build This Account As",planner.profiles,nil,function() planner.nextPlan=0 end,"progression","adaptiveprofile")
  folder.AddSwitch("Use Website Guidance",function() planner.nextPlan=0 end,"progression","adaptiveonline",{Tooltip="Checks the listed progression websites in the background, at most every 6 hours. Uses built-in recommendations if they cannot be read. Website text is never executed."})
  folder.AddSwitch("Build Target Hive",nil,"progression","adaptivehive",{Tooltip="Uses the existing Royal Jelly budget/reserve and protected-bee rules. Rare rolls are random; it never replaces gifted, mythic or event bees."})
+ folder.AddLabel("Royal Jelly stays at the hive and uses the normal 0.3-second roll interval. Each bee and resource limit is checked before rolling.")
+ folder.AddSlider("Royal Jelly Budget Per Execution",nil,0,1000000,"progression","jellybudget",{Left=true})
+ folder.AddSlider("Royal Jelly Reserve",nil,0,1000000,"progression","jellyreserve",{Left=true})
  folder.AddSwitch("Craft Missing Route Materials",nil,"progression","adaptivecraft")
  folder.AddSwitch("Use Tickets To Skip Blender",nil,"progression","adaptivetickets")
  folder.AddSlider("Important Alt Bee Level",function() planner.nextPlan=0 end,1,25,"progression","adaptivelevel",{Left=true,Tooltip="Uses your existing Auto Level Up switch and treat budget. Fuzzy levels round up to the next multiple of five."})
@@ -70616,6 +70679,7 @@ do
  end,140)
  folder.AddLabel("Uses existing Auto Progression, crafting, egg/slot buying, jelly limits, leveling and amulet settings. Amulet progression stays opt-in.")
  folder.AddLabel("Routes are estimates based on your current account, not a guaranteed fastest completion time.")
+ folder.Refresh()
  local fields=controls.progression.AddFolder("Progression Fields and Priorities",true)
  fields.AddDropdown("Allowed Farming Fields",planner.fields,nil,function() planner.nextPlan=0 end,"progression","adaptivefields",{Multiple=true,Tooltip="Empty means all unlocked fields. Applies to normal progression farming and material collection. Quest tasks can still visit their required fields."})
  fields.AddDropdown("Reserved Guiding Star Fields",planner.fields,nil,function() planner.nextPlan=0 end,"progression","guidingreserve",{Multiple=true,Tooltip="Guiding Alt only: avoids gathering in these fields during normal / material farming, to help keep them among the least-collected fields. Quest visits can still affect their totals."})
@@ -71967,8 +72031,6 @@ do
  general.AddSwitch("Auto Preferred Hive Color",nil,"progression","prefercolor")
  general.AddDropdown("Early Game Hive Color",{"Blue","Red","White"},nil,nil,"progression","color")
  general.AddSwitch("Keep Frosty and Bubble Bees",nil,"progression","keepblue",{Tooltip="Blue preset keeps four ungifted Frostys and four ungifted Bubbles unless you set custom counts. Gifted bees always stay protected."})
- general.AddSlider("Royal Jelly Budget Per Execution",nil,0,10000,"progression","jellybudget",{Left=true})
- general.AddSlider("Royal Jelly Reserve",nil,0,10000,"progression","jellyreserve",{Left=true})
  local function countsFolder(title,key,selection,sliderkey,gifted)
   local f=tab.AddFolder(title)
   f.AddDropdown("Bee Types To Keep",p.types,nil,nil,"progression",selection,{Multiple=true})
