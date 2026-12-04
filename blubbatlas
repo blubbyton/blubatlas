@@ -176,6 +176,7 @@ end
 local cfg = {
  dev={showpanel=false},
  progression={
+  adaptive=false,adaptiveprofile="Auto",adaptiveonline=true,adaptivehive=true,adaptivecraft=true,adaptivetickets=false,adaptivelevel=15,adaptivefields={},adaptivepriorities={},guidingreserve={},
   amuletprogression=false,amuletant=false,amuletmoon=false,amuletstar=false,
   ssa=false,prefercolor=false,color="Blue",keepblue=true,
   giftedcounts={},ungiftedcounts={},giftedtype="Frosty",ungiftedtype="Frosty",giftedcount=1,ungiftedcount=4,
@@ -1462,7 +1463,7 @@ configStore.customKeys={
  toys={"routebuilder"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
- progression={"amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
+ progression={"adaptive","adaptiveprofile","adaptiveonline","adaptivehive","adaptivecraft","adaptivetickets","adaptivelevel","adaptivefields","adaptivepriorities","guidingreserve","amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
 	autofarm={"betterlineups","gooundersmiley","lineupbuffs"},
 	planters={"optimize"},
 	rbc={"autoglitter","avoidcrowds","betterrefreshflames","closecogmowers","closecogturrets","closeenemies","closeroundsonly","cloudminround","cloudreserve","cloudstalldelay","cloudvial","cloudvialmode","cloudvialrounds","combatdistance","enemyclearance","glitterfields","glitterhivecolor","glitterrounds","glitterstall","glittertrigger","goodcogupgrades","improveddodging","lowhealthretreat","outlinebrightness","outlinehue","outlineneon","outlinethickness","petalmargin","qolpuffalerts","qolpuffhighlight","qolrares","rainbowspeed","rainbowui","retreathealth","shorthops","smartlinks","linkthreshold","dodgetoxin","mechroundpriority","prioritybees","questpreferences","roundquests","smileydetour","starsawcogmowers","starsawcogturrets","stingerreserve","trackstarsaws","trailhue","uibrightness","uihue","uioutline","viewhitboxes","viewmovementtrail"},
@@ -66396,6 +66397,7 @@ do
     end
 
     function builder:Route(progression)
+        if state.autoProgression and state.autoProgression:Enabled() then return state.autoProgression:Route(progression) end
         local config = self:Config()
         if not config.enabled then self.farmField = nil; return cfg.toys.route or progression.default end
         local data = gameApi:Cache()
@@ -66471,8 +66473,12 @@ do
             self:Status("Crafting " .. action.count .. " " .. action.item .. " for " .. label)
             useBlender(action.item, action.count, tickets, label .. ":")
         elseif action.kind == "farm" then
-            for _, field in ipairs(fruitFields[action.item]) do
-                if availableFields[field] then self.farmField = field; break end
+            if state.autoProgression and state.autoProgression:Enabled() then
+                self.farmField=state.autoProgression:ChooseField(fruitFields[action.item])
+            else
+                for _, field in ipairs(fruitFields[action.item]) do
+                    if availableFields[field] then self.farmField = field; break end
+                end
             end
             self:Status(self.farmField and ("Farming " .. self.farmField .. " · need " .. action.count .. " " .. action.item)
                 or ("Unlock a field for " .. action.item))
@@ -66503,6 +66509,319 @@ do
     function remoteData:Route()
         return builder:Route(self)
     end
+end
+
+-- Website text is advisory data only. Purchases use the game's own costs and requirements.
+do
+ local planner={nextPlan=0,guideScores={},guideStatus="Built-in guide recommendations; online check not run."}
+ state.autoProgression=planner
+ planner.profiles={"Auto","Blue Hive","Red Hive","White Hive","Fuzzy Alt","Tad Alt","Buoyant Alt","Guiding Alt"}
+ planner.fields={"Sunflower Field","Dandelion Field","Mushroom Field","Blue Flower Field","Clover Field","Spider Field","Bamboo Field","Strawberry Field","Pineapple Patch","Stump Field","Cactus Field","Pumpkin Patch","Pine Tree Forest","Rose Field","Mountain Top Field","Coconut Field","Pepper Patch"}
+ planner.sources={
+  {name="BSSMeta",url="https://bssmeta.org/guides/progression"},
+  {name="Meta Bee alt guide",url="https://meta-bee.com/how-to-progress-your-bss-alt-account/"},
+ }
+ planner.excluded={["Honey Mask"]=true,["Petal Wand"]=true,["Gummy Mask"]=true,["Cobalt Guard"]=true,["Crimson Guard"]=true}
+ local blueFields={["Blue Flower Field"]=true,["Bamboo Field"]=true,["Pine Tree Forest"]=true,["Stump Field"]=true}
+ local redFields={["Mushroom Field"]=true,["Strawberry Field"]=true,["Rose Field"]=true,["Pepper Patch"]=true}
+ local function finite(value,fallback,low,high)
+  value=tonumber(value)
+  if not value or value~=value or math.abs(value)==math.huge then return fallback end
+  return math.clamp(value,low,high)
+ end
+ function planner:Enabled() return cfg.progression.adaptive==true end
+ function planner:Allowed(field)
+  local c=cfg.progression
+  if not availableFields[field] then return false end
+  local selected=false
+  for _,name in ipairs(self.fields) do if c.adaptivefields[name] then selected=true;break end end
+  if selected and not c.adaptivefields[field] then return false end
+  if c.adaptiveprofile=="Guiding Alt" and c.guidingreserve[field] then return false end
+  return true
+ end
+ function planner:ChooseField(candidates)
+  if not self:Enabled() or not cfg.toys.prog then return nil end
+  local best,score
+  local color=self.snapshot and self.snapshot.color or "Blue"
+  for _,field in ipairs(candidates or self.fields) do
+   if self:Allowed(field) then
+    local priority=finite(cfg.progression.adaptivepriorities[field],50,0,100)
+    local colored=color=="Blue" and blueFields[field] or color=="Red" and redFields[field]
+    local strength=(field=="Pine Tree Forest" or field=="Pepper Patch" or field=="Coconut Field") and 20 or 0
+    local value=priority*1000+(colored and 100 or 0)+strength
+    if not score or value>score then best,score=field,value end
+   end
+  end
+  return best
+ end
+ function planner:Snapshot(data)
+  local p=state.hiveProgression
+  local cells=p:Cells(data.Honeycomb)
+  local levels,counts,colors,gifted=0,{},{Blue=0,Red=0,White=0},{}
+  for _,cell in ipairs(cells) do
+   local bee=cell.bee
+   levels+=tonumber(bee.Lvl) or 1
+   counts[bee.Type]=(counts[bee.Type] or 0)+1
+   local color=p.colors[bee.Type] or "White";colors[color]+=1
+   if p:Gifted(bee) then gifted[bee.Type]=true end
+  end
+  local giftedCount=0;for _ in pairs(gifted) do giftedCount+=1 end
+  local discovered=0
+  for _,value in pairs(type(data.DiscGiftTypes)=="table" and data.DiscGiftTypes or {}) do if value then discovered+=1 end end
+  giftedCount=math.max(giftedCount,discovered)
+  local star=(data.Amulets or {}).Star
+  local starName=type(star)=="string" and star or type(star)=="table" and star.Type or ""
+  local ssa=starName=="Supreme Star Amulet"
+  local profile=cfg.progression.adaptiveprofile
+  if not table.find(self.profiles,profile) then profile="Auto" end
+  if profile=="Auto" then
+   if cfg.progression.prefercolor then profile=cfg.progression.color.." Hive"
+   elseif #cells>0 and colors.Red>=#cells*0.6 then profile="Red Hive"
+   elseif #cells>0 and colors.White>=#cells*0.6 and counts.Vector then profile="White Hive"
+   else profile="Blue Hive" end
+  end
+  local average=#cells>0 and levels/#cells or 1
+  local guidingReady=profile=="Guiding Alt" and (ssa or starName=="Diamond Star Amulet" or giftedCount>=30) and #cells>=35
+  local ready=guidingReady or (ssa or giftedCount>=40) and #cells>=40 and average>=15
+  local color=ready and profile=="Red Hive" and "Red" or ready and profile=="White Hive" and "White" or "Blue"
+  local stage=#cells<10 and "Starting out" or #cells<25 and "Early game" or #cells<35 and "Mountain Top progression"
+   or not (ssa or giftedCount>=40) and "Core gear and SSA preparation" or #cells<50 and "SSA and hive expansion" or average<15 and "Building hive levels" or "Late game"
+  if ready and profile:find("Alt",1,true) then stage="Building "..profile end
+  return {bees=#cells,cells=cells,counts=counts,gifted=giftedCount,ssa=ssa,average=average,profile=profile,color=color,ready=ready,stage=stage}
+ end
+ function planner:ParseGuide(html)
+  if type(html)~="string" or #html<200 or #html>1500000 then return nil end
+  local text=html:gsub("<script.-</script>"," "):gsub("<style.-</style>"," "):gsub("<[^>]+>"," ")
+   :gsub("&[^;]+;"," "):gsub("%s+"," "):lower()
+  if not text:find("bee",1,true) or not (text:find("progress",1,true) or text:find("alt account",1,true)) then return nil end
+  local scores={}
+  for _,names in pairs(remoteData.items) do
+   for _,name in ipairs(names) do
+    if not self.excluded[name] then
+     local at=text:find(name:lower(),1,true)
+     if at then scores[name]=1+1/(1+at/#text) end
+    end
+   end
+  end
+  return scores
+ end
+ function planner:RefreshGuides(force)
+  if self.webBusy or not cfg.progression.adaptiveonline or not self:Enabled() then return end
+  if not force and self.lastGuideCheck and os.clock()-self.lastGuideCheck<21600 then return end
+  self.webBusy=true;self.lastGuideCheck=os.clock();self.guideStatus="Checking progression websites..."
+  threads:Add("Adaptive Progression Guides",function()
+   task.wait()
+   local ok,err=pcall(function()
+    local merged,read={},{ }
+    for _,source in ipairs(self.sources) do
+     local fetched,result=pcall(function() return self:ParseGuide(game:HttpGet(source.url)) end)
+     if fetched and result then
+      table.insert(read,source.name)
+      for item,score in pairs(result) do merged[item]=(merged[item] or 0)+score end
+     end
+    end
+    self.guideScores=merged
+    self.guideStatus=#read>0 and ("Websites checked: "..table.concat(read,", ")..". Game costs decide the route.")
+     or "Websites unavailable; using built-in recommendations and current game costs."
+   end)
+   if not ok then self.guideStatus="Website check failed; built-in route remains available.";logger.warn(err) end
+   self.webBusy=false;self.nextPlan=0
+   threads.list["Adaptive Progression Guides"]=nil
+  end)
+ end
+ function planner:Quote(package,data)
+  local ok,costs=pcall(secureCall,gameApi.ItemPackages.GetCost,package,data)
+  if not ok or type(costs)~="table" then return nil end
+  local honey,have,total=0,0,0
+  for _,cost in ipairs(costs[1] and costs or {costs}) do
+   if type(cost.Amount)=="number" and cost.Amount>0 then
+    if cost.Category=="Honey" then honey+=cost.Amount
+    elseif cost.Category=="Eggs" then
+     total+=1;have+=math.min(1,((data.Eggs or {})[cost.Type] or 0)/cost.Amount)
+    end
+   end
+  end
+  return honey,total>0 and have/total or 1
+ end
+ function planner:ResolveItem(name)
+  if state.routeBuilder:Package(name) then return name end
+  local key=name:lower():gsub("[^%w]","")
+  for _,names in pairs(remoteData.items) do
+   for _,item in ipairs(names) do if item:lower():gsub("[^%w]","")==key then return item end end
+  end
+ end
+ function planner:Plan(data)
+  local snapshot=self:Snapshot(data);self.snapshot=snapshot
+  local builder=state.routeBuilder
+  local honey=localPlayer.CoreStats.Honey.Value
+  local mask=snapshot.color=="Red" and "Demon Mask" or "Diamond Mask"
+  local tool=snapshot.color=="Red" and "Dark Scythe" or snapshot.color=="White" and "Gummyballer" or "Tide Popper"
+  local stages={
+   {0,{"Basic Boots","Backpack","Magnet"}},
+   {10,{"Honey Dipper","Port-O-Hive","Hiking Boots","Belt Bag"}},
+   {15,{"Basic Sprinkler"}},
+   {25,{"Beekeeper's Mask","Beekeeper's Boots","Mondo Belt Bag","Porcelain Dipper","Porcelain Port-O-Hive","Silver Soakers"}},
+   {30,{"Bubble Mask","Honeycomb Belt","Golden Gushers"}},
+   {35,{"Petal Belt",mask,"Diamond Drenchers"}},
+   {40,{"Coconut Canister","Coconut Clogs"}},
+   {45,{"The Supreme Saturator"}},
+   {50,{tool,"Hydroponic Planter","Petal Planter","Coconut Belt"}},
+  }
+  local candidates,seen={},{ }
+  for _,stage in ipairs(stages) do
+   if snapshot.bees>=stage[1] then
+    for index,displayName in ipairs(stage[2]) do
+     local item=self:ResolveItem(displayName)
+     local step={Kind="Gear",Item=item,Craft=cfg.progression.adaptivecraft,Tickets=cfg.progression.adaptivetickets}
+     local package=item and builder:Package(item)
+     if item and not self.excluded[item] and package and not seen[item] and not builder:Complete(step,data,snapshot.bees) then
+      seen[item]=true
+      local price,materials=self:Quote(package,data)
+      local affordable=gameApi:CanBuy(data,nil,package)
+      if price then
+       local gated=false
+       if affordable and type(gameApi.ItemPackages.CanPurchase)=="function" then
+        local checked,allowed=pcall(secureCall,gameApi.ItemPackages.CanPurchase,package,data)
+        gated=checked and allowed==false
+       end
+       local score=200+(affordable and 500 or 0)+100*materials+100/(1+price/math.max(1,honey))-index-(gated and 600 or 0)
+       if cfg.progression.adaptiveonline then score+=math.min(15,(self.guideScores[item] or 0)*3) end
+       table.insert(candidates,{step=step,score=score,reason=gated and "Complete the game's purchase prerequisites" or affordable and "Affordable upgrade" or ("Saving materials / honey ("..math.floor(materials*100).."% of material types covered)")})
+      end
+     end
+    end
+   end
+  end
+  if snapshot.bees<50 then
+   local target=50
+   for _,gate in ipairs({5,10,15,25,30,35,40,45,50}) do if gate>snapshot.bees then target=gate;break end end
+   local slots=math.min(50,25+(((data.Totals or {}).Purchases or {}).HiveSlots or 0))
+   local package=snapshot.bees<slots and {Category="Eggs",Type="Basic",Amount=1} or {Category="HiveSlot",Amount=1}
+   local price=self:Quote(package,data)
+   local affordable=price and gameApi:CanBuy(data,nil,package)
+   local score=180+(affordable and 500 or 0)+100/(1+(price or math.huge)/math.max(1,honey))
+   if snapshot.bees<slots then score+=150 end
+   if target-snapshot.bees<=2 then score+=50 end
+   table.insert(candidates,{step={Kind="Bees",Count=target},score=score,reason=snapshot.bees<slots and "Fill an empty hive slot" or "Unlock the next bee zone / hive slot"})
+  end
+  table.sort(candidates,function(a,b) if a.score~=b.score then return a.score>b.score end;return tostring(a.step.Item or a.step.Count)<tostring(b.step.Item or b.step.Count) end)
+  self.candidates=candidates;self.active=candidates[1]
+  local goal=self.active and (self.active.step.Item or ("Reach "..self.active.step.Count.." bees")) or "Gear route complete; continue hive goals"
+  self.status=snapshot.profile.." · "..snapshot.stage.." · "..snapshot.bees.." bees · avg level "..string.format("%.1f",snapshot.average).." · gifted types "..snapshot.gifted.."\nNext: "..goal
+  if self.active then self.status..=" — "..self.active.reason end
+  if not snapshot.ready and snapshot.profile~="Blue Hive" then self.status..="\nBuild income and levels before the final "..snapshot.profile.." transition." end
+  if snapshot.profile=="Guiding Alt" then self.status..="\nGuiding Star requires its amulet passive; reserved fields are avoided for normal farming and materials." end
+  return self.active
+ end
+ function planner:Tick(force)
+  if not self:Enabled() or not gameApi.ClientStatCache or not configStore.ready then return end
+  if not force and os.clock()<self.nextPlan then return end
+  self.nextPlan=os.clock()+15
+  local ok,err=pcall(function()
+   local data=gameApi:Cache()
+   if type(data)~="table" or type(data.Honeycomb)~="table" then return end
+   self:Plan(data)
+   self:RefreshGuides(false)
+   if self.label then self.label.Text=self.status end
+   if self.guideLabel then self.guideLabel.Text=self.guideStatus end
+   if self.hiveLabel then self.hiveLabel.Text=self:HiveSummary() end
+  end)
+  if not ok then self.status="Planner waiting for game data; farming can continue.";logger.warn(err) end
+ end
+ function planner:Route(progression)
+  self:Tick()
+  local active=self.active
+  local data=gameApi:Cache()
+  if active and state.routeBuilder:Complete(active.step,data,self.snapshot.bees) then self.nextPlan=0;self:Tick(true);active=self.active end
+  local bees=self.snapshot and self.snapshot.bees or state.bees or 0
+  if not active then return {{Type="Bees",Data=bees}} end
+  local step=active.step
+  if step.Kind=="Bees" then return {{Type="Bees",Data=step.Count}} end
+  return {{Type="Bees",Data=bees},{Type="Purchase",Data={step.Item},Craft=step.Craft,BlenderTickets=step.Tickets}}
+ end
+ function planner:HiveGoals()
+  local s=self.snapshot
+  if not s then return {},nil end
+  if not s.ready then return {Frosty=4,Bubble=4,Music=3,Baby=2,Shocked=1},nil end
+  local profiles={
+   ["Blue Hive"]={{Tadpole=8,Buoyant=18,Music=3,Baby=2,Diamond=1,Fuzzy=1},"Buoyant"},
+   ["Red Hive"]={{Spicy=10,Precise=10,Vector=4,Music=3,Carpenter=2},"Precise"},
+   ["White Hive"]={{Vector=16,Precise=4,Fuzzy=1,Music=3,Carpenter=4},"Vector"},
+   ["Fuzzy Alt"]={{Fuzzy=20,Tadpole=8,Music=3,Baby=2},"Fuzzy"},
+   ["Tad Alt"]={{Tadpole=20,Fuzzy=2,Music=3,Baby=2},"Tadpole"},
+   ["Buoyant Alt"]={{Buoyant=20,Tadpole=8,Fuzzy=1,Music=3},"Buoyant"},
+   ["Guiding Alt"]={{Music=3,Frosty=6,Shy=6,Diamond=4,Cool=2,Rad=2,Carpenter=2},"Frosty"},
+  }
+  local selected=profiles[s.profile] or profiles["Blue Hive"]
+  local goals,total,normal={},0,{}
+  for kind,count in pairs(selected[1]) do goals[kind]=count;total+=count end
+  local protected=0
+  local p=state.hiveProgression
+  for _,cell in ipairs(s.cells) do
+   if not goals[cell.bee.Type] then
+    if p:Protected(cell.bee) then protected+=1 else normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
+   end
+  end
+  for kind,count in pairs(normal) do protected+=math.min(count,p:Quota(kind,false)) end
+  local space=math.max(0,s.bees-protected)
+  if total>space then for kind,count in pairs(goals) do goals[kind]=math.floor(count*space/total) end end
+  local assigned=0;for _,count in pairs(goals) do assigned+=count end
+  goals[selected[2]]+=math.max(0,space-assigned)
+  return goals,selected[2]
+ end
+ function planner:HiveSummary()
+  local goals=self:HiveGoals();local parts={}
+  for kind,count in pairs(goals) do table.insert(parts,kind..": "..(self.snapshot.counts[kind] or 0).."/"..count) end
+  table.sort(parts)
+  return "Target hive: "..table.concat(parts,", ")..". Gifted, event and mythic bees stay protected; uses your existing jelly budget/reserve."
+ end
+ function planner:BuildHive(p,cells)
+  if not self:Enabled() or not cfg.toys.prog or not cfg.progression.adaptivehive then return false end
+  self:Tick()
+  if not self.snapshot then return false end
+  if p.editTarget or cfg.progression.ssa and self.snapshot.gifted<40 and not self.snapshot.ssa then return false end
+  local goals=self:HiveGoals()
+  local profile=cfg.progression.adaptiveprofile
+  local didWork=false
+  local deadline=os.clock()+3
+  -- A bounded hive session avoids walking back into the field after every jelly.
+  for roll=1,50 do
+   if state.stop or cfg.rbc and cfg.rbc.enabled or not self:Enabled() or not cfg.toys.prog
+    or not cfg.progression.adaptivehive or cfg.progression.adaptiveprofile~=profile or os.clock()>=deadline then break end
+   local counts,normal={},{}
+   for _,cell in ipairs(cells) do
+    counts[cell.bee.Type]=(counts[cell.bee.Type] or 0)+1
+    if not p:Gifted(cell.bee) then normal[cell.bee.Type]=(normal[cell.bee.Type] or 0)+1 end
+   end
+   local missing=false
+   for kind,count in pairs(goals) do if (counts[kind] or 0)<count then missing=true end end
+   if not missing then break end
+   local eggs=gameApi:Cache("Eggs") or {}
+   if p.spentJelly>=cfg.progression.jellybudget or (eggs.RoyalJelly or 0)<=cfg.progression.jellyreserve then break end
+   local chosen
+   for _,cell in ipairs(cells) do
+    local kind=cell.bee.Type
+    if not p:Protected(cell.bee) and (counts[kind] or 0)>(goals[kind] or 0) and (normal[kind] or 0)>p:Quota(kind,false) then chosen=cell;break end
+   end
+   if not chosen or not p:CellAction(chosen,"RoyalJelly",1) then break end
+   didWork=true;self.nextPlan=0
+   local live=gameApi:Cache("Honeycomb")
+   local bee=live and live["x"..chosen.x] and live["x"..chosen.x]["y"..chosen.y]
+   if not bee or p:Protected(bee) or (goals[bee.Type] or 0)>(counts[bee.Type] or 0) then break end
+   task.wait(0.03)
+   cells=p:Cells(gameApi:Cache("Honeycomb"))
+  end
+  return didWork
+ end
+ function planner:LevelGoal(cell)
+  if not self:Enabled() or not cfg.toys.prog or not cfg.progression.autolevel then return 1 end
+  local profile=cfg.progression.adaptiveprofile
+  local important=profile=="Fuzzy Alt" and cell.bee.Type=="Fuzzy" or profile=="Tad Alt" and (cell.bee.Type=="Tadpole" or cell.bee.Type=="Fuzzy") or profile=="Buoyant Alt" and cell.bee.Type=="Buoyant"
+   or profile=="Guiding Alt" and table.find({"Frosty","Shy","Diamond","Cool","Rad","Music"},cell.bee.Type)~=nil
+  local target=finite(cfg.progression.adaptivelevel,15,1,25)
+  if cell.bee.Type=="Fuzzy" then target=math.min(25,math.ceil(target/5)*5) end
+  return important and target or 1
+ end
 end
 
 do
@@ -66813,6 +67132,7 @@ do
    for _,other in ipairs(cells) do if other.id~=cell.id then target=math.max(target,other.bee.Lvl or 1) end end
   end
   if c.autolevel then target=math.max(target,tonumber(c.prioritylevels[cell.bee.Type]) or 1,tonumber(c.celllevels[cell.id]) or 1) end
+  if state.autoProgression then target=math.max(target,state.autoProgression:LevelGoal(cell)) end
   return math.clamp(target,1,25)
  end
  function p:FeedCandidate(cells)
@@ -66821,6 +67141,7 @@ do
    local goal=self:LevelTarget(cell,cells)
    if (cell.bee.Lvl or 1)<goal then
     local priority=(cfg.progression.prioritytypes[cell.bee.Type] and 1000 or 0)+(cfg.progression.levelcolor and (self.colors[cell.bee.Type] or "White")==cfg.progression.color and 100 or 0)-(cell.bee.Lvl or 1)
+    if state.autoProgression and state.autoProgression:LevelGoal(cell)>(cell.bee.Lvl or 1) then priority+=500 end
     if not score or priority>score then best,score=cell,priority end
    end
   end
@@ -67409,6 +67730,7 @@ do
    local cells=self:Observe();local c=cfg.progression
    if self:PurchasePending() then return end
    if self:Vicious(cells) then return end
+   if state.autoProgression and state.autoProgression:BuildHive(self,cells) then return end
     if self:LevelSession() then self.hiveWork=true;return end
     if self:BuyJelly() then self.hiveWork=true;return end
     self.hiveWork=false
@@ -67548,7 +67870,8 @@ end
 			end
 
             local ingredientField = cfg.toys.prog and state.routeBuilder and state.routeBuilder.farmField
-			setField(ingredientField and availableFields[ingredientField] and ingredientField or autofarm.field1)
+            local plannedField = state.autoProgression and state.autoProgression:ChooseField()
+			setField(ingredientField and availableFields[ingredientField] and ingredientField or plannedField or autofarm.field1)
 			local options = { blooms = autofarm.farmblooms }
 
 			if not cfg.misc.follow or cfg.misc.follow == "None" then
@@ -68226,6 +68549,7 @@ end
 
 	threads:Add("Stats", function()
 		while task.wait(1) do
+			if state.autoProgression then state.autoProgression:Tick() end
 			if state.dev then local ok,err=pcall(function() state.dev:Update() end);if not ok then state.dev:Record("Panel error",err) end end
 			local n = os.clock() - state.start
 			local P = localPlayer.CoreStats.Honey.Value - state.honeyatstart
@@ -70262,6 +70586,62 @@ do
     drawCatalog()
     redraw()
     folder.Toggle(true, true)
+end
+
+do
+ local planner=state.autoProgression
+ local folder=controls.progression.AddFolder("Adaptive Progression",true)
+ folder.AddSwitch("Adaptive Progression",function(enabled)
+  if enabled and controls["Auto Progression"] and not cfg.toys.prog then controls["Auto Progression"].Set(true) end
+  planner.nextPlan=0
+  if enabled then planner:Tick(true) end
+ end,"progression","adaptive",{Tooltip="Detects this account's stage and ranks gear / bee expansion using guide advice, actual game costs and what you own. Your manual route stays saved."})
+ folder.AddDropdown("Build This Account As",planner.profiles,nil,function() planner.nextPlan=0 end,"progression","adaptiveprofile")
+ folder.AddSwitch("Use Website Guidance",function() planner.nextPlan=0 end,"progression","adaptiveonline",{Tooltip="Checks the listed progression websites in the background, at most every 6 hours. Uses built-in recommendations if they cannot be read. Website text is never executed."})
+ folder.AddSwitch("Build Target Hive",nil,"progression","adaptivehive",{Tooltip="Uses the existing Royal Jelly budget/reserve and protected-bee rules. Rare rolls are random; it never replaces gifted, mythic or event bees."})
+ folder.AddSwitch("Craft Missing Route Materials",nil,"progression","adaptivecraft")
+ folder.AddSwitch("Use Tickets To Skip Blender",nil,"progression","adaptivetickets")
+ folder.AddSlider("Important Alt Bee Level",function() planner.nextPlan=0 end,1,25,"progression","adaptivelevel",{Left=true,Tooltip="Uses your existing Auto Level Up switch and treat budget. Fuzzy levels round up to the next multiple of five."})
+ planner.label=folder.AddLabel("Enable Adaptive Progression to detect your stage.")
+ planner.guideLabel=folder.AddLabel(planner.guideStatus)
+ planner.hiveLabel=folder.AddLabel("Hive goals appear after detecting your current bees.")
+ folder.AddButton("Recheck My Progression",function() planner.nextPlan=0;planner:Tick(true) end,180)
+ folder.AddButton("Refresh Websites",function()
+  if not planner:Enabled() or not cfg.progression.adaptiveonline then ui.Notify("Progression","Enable Adaptive Progression and Use Website Guidance first.");return end
+  planner:RefreshGuides(true)
+ end,150)
+ folder.AddButton("Copy Guide Links",function()
+  local links={};for _,source in ipairs(planner.sources) do table.insert(links,source.url) end
+  setclipboard(table.concat(links,"\n"));ui.Notify("Progression","Copied progression guide links.")
+ end,140)
+ folder.AddLabel("Uses existing Auto Progression, crafting, egg/slot buying, jelly limits, leveling and amulet settings. Amulet progression stays opt-in.")
+ folder.AddLabel("Routes are estimates based on your current account, not a guaranteed fastest completion time.")
+ local fields=controls.progression.AddFolder("Progression Fields and Priorities",true)
+ fields.AddDropdown("Allowed Farming Fields",planner.fields,nil,function() planner.nextPlan=0 end,"progression","adaptivefields",{Multiple=true,Tooltip="Empty means all unlocked fields. Applies to normal progression farming and material collection. Quest tasks can still visit their required fields."})
+ fields.AddDropdown("Reserved Guiding Star Fields",planner.fields,nil,function() planner.nextPlan=0 end,"progression","guidingreserve",{Multiple=true,Tooltip="Guiding Alt only: avoids gathering in these fields during normal / material farming, to help keep them among the least-collected fields. Quest visits can still affect their totals."})
+ fields.AddLabel("Higher number = higher priority. ↑/↓ changes by 10. H = highest (100), L = lowest (0). Locked fields are skipped.")
+ local anchor=fields.AddLabel("")
+ local scroll=Instance.new("ScrollingFrame")
+ scroll.Name="AdaptiveFieldPriorities"
+ scroll.Size=UDim2.new(1,-6,0,270)
+ scroll.BackgroundTransparency=1;scroll.BorderSizePixel=0;scroll.ScrollBarThickness=4
+ scroll.AutomaticCanvasSize=Enum.AutomaticSize.Y;scroll.CanvasSize=UDim2.new()
+ scroll.Parent=anchor.Parent;anchor:Destroy()
+ local layout=Instance.new("UIListLayout");layout.Padding=UDim.new(0,4);layout.SortOrder=Enum.SortOrder.LayoutOrder;layout.Parent=scroll
+ for index,name in ipairs(planner.fields) do
+  local row=Instance.new("Frame");row.Name="FieldPriority";row.BackgroundTransparency=1;row.Size=UDim2.new(1,-6,0,32);row.LayoutOrder=index;row.Parent=scroll
+  local label=uiParts.label:Clone();label.Size=UDim2.new(1,-115,1,0);label.Position=UDim2.new(0,2,0,0);label.TextWrapped=true;label.Parent=row
+  local function current() return math.clamp(tonumber(cfg.progression.adaptivepriorities[name]) or 50,0,100) end
+  local function refresh() label.Text=name.." ["..current().."]" end
+  for i,action in ipairs({{"↑",10},{"↓",-10},{"H",100},{"L",0}}) do
+   local button=uiParts.button:Clone();button.Text=action[1];button.Size=UDim2.new(0,25,0,27);button.Position=UDim2.new(1,-112+(i-1)*28,0,2);button.Parent=row
+   button.Activated:Connect(function()
+    cfg.progression.adaptivepriorities[name]=i<3 and math.clamp(current()+action[2],0,100) or action[2]
+    planner.nextPlan=0;refresh();saveConfig()
+   end)
+  end
+  refresh()
+ end
 end
 
 do
