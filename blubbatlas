@@ -64163,6 +64163,27 @@ do
         return type(cfg.rbc.buydrives) == "table" and cfg.rbc.buydrives[color] == true
     end
 
+    function shop:HasSelection()
+        for _, color in ipairs({"Blue", "Red", "White", "Glitched"}) do
+            if self:IsSelected(color) then return true end
+        end
+        return false
+    end
+
+    function shop:RefreshInventory()
+        -- A whole-stat refresh synchronously rebuilds every beequip menu. Drive
+        -- quotes and confirmation only need Eggs (cogs, drives and ingredients).
+        -- Honey affordability already reads the player's live CoreStats value.
+        local ok, eggs = pcall(gameApi.CacheUpdate, gameApi, "Eggs")
+        if ok and type(eggs) == "table" then
+            local read, data = pcall(gameApi.Cache, gameApi)
+            if read and type(data) == "table" and type(data.Eggs) == "table" then return data end
+        end
+        self.retryAt = os.clock() + 5
+        logger.warn("Drive inventory refresh failed; farming before retry")
+        return nil
+    end
+
     function shop:Choose(data, excluded)
         local ok, types = pcall(secureCall, gameApi.EggTypes)
         types = ok and type(types) == "table" and types or {}
@@ -64186,8 +64207,9 @@ do
 
     function shop:BuyAll()
         if state.stop or not cfg.rbc.enabled or os.clock() < (self.retryAt or 0) then return end
-        gameApi:CacheUpdate()
-        local data = gameApi:Cache()
+        if not self.pending and not self:HasSelection() then return end
+        local data = self:RefreshInventory()
+        if not data then return end
         if self.pending then
             local count = (data.Eggs or {})[self.pending.item] or 0
             if count > self.pending.before then
@@ -64224,8 +64246,8 @@ do
                 logger.warn("Could not reach the drive shop; retry delayed")
                 return
             end
-            gameApi:CacheUpdate()
-            data = gameApi:Cache()
+            data = self:RefreshInventory()
+            if not data then return end
             -- Requote at the shop, because spending and prices can change during travel.
             local priced, affordable = pcall(gameApi.CanBuy, gameApi, data, nil, best.package)
             if not self:IsSelected(best.color) or not priced or not affordable then
@@ -64247,8 +64269,8 @@ do
             local confirmed = false
             local deadline = os.clock() + 3
             repeat
-                gameApi:CacheUpdate()
-                data = gameApi:Cache()
+                data = self:RefreshInventory()
+                if not data then return end
                 if ((data.Eggs or {})[best.item] or 0) > before then
                     confirmed = true
                     self.pending = nil
