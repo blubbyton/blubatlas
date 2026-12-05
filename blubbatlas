@@ -65494,7 +65494,106 @@ end
 			},
 		},
 
+        HiveSlotCount = function(progression, data)
+            if type(data) ~= "table" then return 0, 0 end
+            local purchases = tonumber(((data.Totals or {}).Purchases or {}).HiveSlots) or 0
+            local unlocked = tonumber(data.UnlockedCells) or 25 + purchases
+            return math.clamp(unlocked, 0, 50), purchases
+        end,
+        HiveSlotReady = function(progression, data)
+            data = data or gameApi:Cache()
+            if type(data) ~= "table" or state.stop or not cfg.toys.prog or not state.hive then return false, "Hive slot: waiting for an active claimed hive" end
+            local unlocked, purchased = progression:HiveSlotCount(data)
+            local pending = progression.slotPending
+            if pending then
+                if unlocked > pending.unlocked or purchased > pending.purchased then
+                    progression.slotPending, progression.slotFailures, progression.slotRetryAt = nil, 0, nil
+                    progression.slotUnlockUntil = os.clock() + 10
+                    progression.time = nil
+                    return false, "Hive slot purchased; waiting for the new cell to unlock"
+                end
+                if os.clock() < pending.deadline then return false, "Hive slot: waiting for purchase confirmation" end
+                -- Reconcile a possibly successful request before allowing another one.
+                local refreshed = pcall(gameApi.CacheUpdate, gameApi)
+                if not refreshed then pending.deadline = os.clock() + 5; return false, "Hive slot: waiting for fresh player data" end
+                data = gameApi:Cache()
+                if type(data) ~= "table" then pending.deadline = os.clock() + 5; return false, "Hive slot: waiting for fresh player data" end
+                unlocked, purchased = progression:HiveSlotCount(data)
+                if unlocked > pending.unlocked or purchased > pending.purchased then
+                    progression.slotPending, progression.slotFailures, progression.slotRetryAt = nil, 0, nil
+                    progression.slotUnlockUntil = os.clock() + 10
+                    progression.time = nil
+                    return false, "Hive slot purchased; waiting for the new cell to unlock"
+                end
+                progression.slotPending = nil
+                progression.slotFailures = (progression.slotFailures or 0) + 1
+                progression.slotRetryAt = os.clock() + math.min(120, 30 * progression.slotFailures)
+                logger.warn("Hive slot purchase was not confirmed; farming before retry")
+            end
+            if os.clock() < (progression.slotRetryAt or 0) then return false, "Hive slot: farming before the next purchase attempt" end
+            if os.clock() < (progression.slotUnlockUntil or 0) then return false, "Hive slot: waiting for the purchased cell to unlock" end
+            if unlocked >= 50 or purchased >= 25 then return false, "Hive slots: maximum reached" end
+            local occupied = 0
+            for x = 1, 5 do for y = 1, 10 do
+                local bee = data.Honeycomb and data.Honeycomb["x" .. x] and data.Honeycomb["x" .. x]["y" .. y]
+                if type(bee) == "table" and bee.Type then occupied += 1 end
+            end end
+            if occupied < unlocked then return false, "Hive slot: fill existing unlocked cells first" end
+            -- Match the package constructed by the game's Mountaintop shop controller.
+            local package = {Category = "HiveSlot", Type = "Hive Slot", Amount = 1}
+            for _, name in ipairs({"CanGive", "CanPurchase"}) do
+                local check = gameApi.ItemPackages[name]
+                if type(check) == "function" then
+                    local ok, allowed = pcall(secureCall, check, package, data)
+                    if not ok or allowed == false then return false, "Hive slot: game purchase requirements are not met" end
+                end
+            end
+            local quoted, cost = pcall(secureCall, gameApi.ItemPackages.GetCost, package, data)
+            local amount = quoted and type(cost) == "table" and cost.Category == "Honey" and tonumber(cost.Amount)
+            if not amount or amount ~= amount or amount < 0 or amount == math.huge then return false, "Hive slot: price is unavailable" end
+            if amount > localPlayer.CoreStats.Honey.Value or type(data.Honey) == "number" and amount > data.Honey then
+                return false, "Hive slot: need more honey; farming continues"
+            end
+            return true, nil, package, amount
+        end,
+        PurchaseHiveSlot = function(progression)
+            if not pcall(gameApi.CacheUpdate, gameApi) then progression.slotRetryAt = os.clock() + 10; return false end
+            local data = gameApi:Cache()
+            local ready, reason, package = progression:HiveSlotReady(data)
+            if not ready then
+                if controls["Hive Slot"] and reason then controls["Hive Slot"].Text = reason end
+                return false
+            end
+            local unlocked, purchased = progression:HiveSlotCount(data)
+            progression.slotPending = {unlocked = unlocked, purchased = purchased, deadline = os.clock() + 20}
+            local ok, result = pcall(function() return gameApi:Event("ItemPackageEvent", "Purchase", package) end)
+            local deadline = os.clock() + 3
+            repeat
+                if pcall(gameApi.CacheUpdate, gameApi) then
+                    local current, purchases = progression:HiveSlotCount(gameApi:Cache())
+                    if current > unlocked or purchases > purchased then
+                        progression.slotPending, progression.slotFailures, progression.slotRetryAt = nil, 0, nil
+                        progression.slotUnlockUntil = os.clock() + 10
+                        progression.time = nil
+                        return true
+                    end
+                end
+                if ok and result == false then
+                    progression.slotPending = nil
+                    progression.slotFailures = (progression.slotFailures or 0) + 1
+                    progression.slotRetryAt = os.clock() + math.min(120, 30 * progression.slotFailures)
+                    logger.warn("Hive slot purchase rejected; farming before retry")
+                    return false
+                end
+                if state.stop or not cfg.toys.prog then break end
+                task.wait(0.2)
+            until os.clock() >= deadline
+            -- An interrupted response may still have charged honey. Keep it pending until reconciled.
+            return false
+        end,
+
         Purchase = function(progression, package)
+            if package.Category == "HiveSlot" then return progression:PurchaseHiveSlot() end
             local function observed(data)
                 if package.Category == "HiveSlot" then
                     return tonumber(data.Totals and data.Totals.Purchases and data.Totals.Purchases.HiveSlots) or 0
@@ -65642,25 +65741,18 @@ end
 				if hasEmptyCell then progression.slotUnlockUntil = nil end
                 if not hasEmptyCell and progression.slotUnlockUntil and os.clock() < progression.slotUnlockUntil then return end
                 if not hasEmptyCell and cellCount < (data or 50) and cellCount >= 25 and cellCount < 50 and (playerData.Totals.Purchases.HiveSlots or 0) < 25 then
-					local slotPackage = { Category = "HiveSlot", Amount = 1 }
-					local amount = secureCall(gameApi.ItemPackages.GetCost, slotPackage, playerData).Amount
-
-					if controls["Hive Slot"] then
-						controls["Hive Slot"].Text = "Next hive slot: " .. formatNumber(amount)
-					end
-
-					if amount <= localPlayer.CoreStats.Honey.Value then
-						logger.log("Purchasing hive slot")
-						goTo(locations.Mountaintop, "Mountaintop")
-						task.wait(0.25)
-
-						if progression:Purchase(slotPackage) then
-                            progression.slotUnlockUntil = os.clock() + 10
-							progression.time = nil
-							gameApi:CacheUpdate()
-							return
-						end
-					end
+                    local ready, reason, slotPackage, amount = progression:HiveSlotReady(playerData)
+                    if controls["Hive Slot"] then controls["Hive Slot"].Text = ready and ("Next hive slot: " .. formatNumber(amount)) or reason end
+                    if ready then
+                        logger.log("Purchasing hive slot")
+                        goTo(locations.Mountaintop, "Mountaintop")
+                        task.wait(0.25)
+                        if progression:Purchase(slotPackage) then
+                            progression.time = nil
+                            gameApi:CacheUpdate()
+                            return
+                        end
+                    end
 				elseif state.bees >= 25 and controls["Hive Slot"] then
 					controls["Hive Slot"].Text = "Next hive slot: 0?"
 				end
@@ -66708,8 +66800,8 @@ do
   if snapshot.bees<50 then
    local target=50
    for _,gate in ipairs({5,10,15,25,30,35,40,45,50}) do if gate>snapshot.bees then target=gate;break end end
-   local slots=math.min(50,25+(((data.Totals or {}).Purchases or {}).HiveSlots or 0))
-   local package=snapshot.bees<slots and {Category="Eggs",Type="Basic",Amount=1} or {Category="HiveSlot",Amount=1}
+   local slots=math.min(50,tonumber(data.UnlockedCells) or 25+(((data.Totals or {}).Purchases or {}).HiveSlots or 0))
+   local package=snapshot.bees<slots and {Category="Eggs",Type="Basic",Amount=1} or {Category="HiveSlot",Type="Hive Slot",Amount=1}
    local price=self:Quote(package,data)
    local affordable=price and gameApi:CanBuy(data,nil,package)
    local score=180+(affordable and 500 or 0)+100/(1+(price or math.huge)/math.max(1,honey))
