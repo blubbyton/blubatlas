@@ -178,6 +178,7 @@ local cfg = {
  progression={
   adaptive=false,adaptiveprofile="Auto",adaptiveonline=true,adaptivehive=true,adaptivecraft=true,adaptivetickets=false,adaptivelevel=15,adaptivefields={},adaptivepriorities={},guidingreserve={},
   amuletprogression=false,amuletant=false,amuletmoon=false,amuletstar=false,
+  paperplanters=false,paperstock=3,buyplanters=false,planterchoices={},
   ssa=false,prefercolor=false,color="Blue",keepblue=true,
   giftedcounts={},ungiftedcounts={},giftedtype="Frosty",ungiftedtype="Frosty",giftedcount=1,ungiftedcount=4,
   jellybudget=100,jellyreserve=100,selectedcell="",targettype="Frosty",targetstatus="Gifted",
@@ -1463,7 +1464,7 @@ configStore.customKeys={
  toys={"routebuilder"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
- progression={"adaptive","adaptiveprofile","adaptiveonline","adaptivehive","adaptivecraft","adaptivetickets","adaptivelevel","adaptivefields","adaptivepriorities","guidingreserve","amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
+ progression={"paperplanters","paperstock","buyplanters","planterchoices","adaptive","adaptiveprofile","adaptiveonline","adaptivehive","adaptivecraft","adaptivetickets","adaptivelevel","adaptivefields","adaptivepriorities","guidingreserve","amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
 	autofarm={"betterlineups","gooundersmiley","lineupbuffs"},
 	planters={"optimize"},
 	rbc={"autoglitter","avoidcrowds","betterrefreshflames","closecogmowers","closecogturrets","closeenemies","closeroundsonly","cloudminround","cloudreserve","cloudstalldelay","cloudvial","cloudvialmode","cloudvialrounds","combatdistance","enemyclearance","glitterfields","glitterhivecolor","glitterrounds","glitterstall","glittertrigger","goodcogupgrades","improveddodging","lowhealthretreat","outlinebrightness","outlinehue","outlineneon","outlinethickness","petalmargin","qolpuffalerts","qolpuffhighlight","qolrares","rainbowspeed","rainbowui","retreathealth","shorthops","smartlinks","linkthreshold","dodgetoxin","mechroundpriority","prioritybees","questpreferences","roundquests","smileydetour","starsawcogmowers","starsawcogturrets","stingerreserve","trackstarsaws","trailhue","uibrightness","uihue","uioutline","viewhitboxes","viewmovementtrail"},
@@ -65975,6 +65976,9 @@ end
 				end
 			end
 
+            if state.planterProgression and state.planterProgression:Step() then return end
+            playerData = gameApi:Cache() or playerData
+
 			local gooBadgeUnlocked = state.bees >= 15 and playerData.Badges and playerData.Badges.Goo and playerData.Badges.Goo >= 2
 			local function gateOpen(name, minimum)
                 if state.bees < minimum then return false end
@@ -66739,6 +66743,196 @@ do
     function remoteData:Route()
         return builder:Route(self)
     end
+end
+
+-- Optional planter purchases share Auto Progression's normal work cycle.
+do
+ local p = {status = "Planter buying is off. Enable a planter option and Auto Progression."}
+ state.planterProgression = p
+ p.items = {
+  {item="PaperPlanter", title="Paper Planter", shop="ProShop", bees=10, gate="10 Bee Gate", paper=true},
+  {item="PlasticPlanter", title="Plastic Planter", shop="DapperPlanterShop", bees=10, gate="Dapper Shop"},
+  {item="CandyPlanter", title="Candy Planter", shop="DapperPlanterShop", bees=10, gate="Dapper Shop"},
+  {item="Red ClayPlanter", title="Red Clay Planter", shop="RedHQ", bees=15, gate="Red HQ Gate"},
+  {item="Blue ClayPlanter", title="Blue Clay Planter", shop="BlueHQ", bees=15, gate="Blue HQ Gate"},
+  {item="TackyPlanter", title="Tacky Planter", shop="DapperPlanterShop", bees=10, gate="Dapper Shop"},
+  {item="PesticidePlanter", title="Pesticide Planter", shop="DapperPlanterShop", bees=10, gate="Dapper Shop"},
+  {item="Heat-TreatedPlanter", title="Heat-Treated Planter", shop="RedHQ", bees=15, gate="Red HQ Gate"},
+  {item="HydroponicPlanter", title="Hydroponic Planter", shop="BlueHQ", bees=15, gate="Blue HQ Gate"},
+  {item="PetalPlanter", title="Petal Planter", shop="Petal Shop", bees=35, gate="35 Bee Gate"},
+  {item="PlentyPlanter", title="The Planter Of Plenty", shop="DapperPlanterShop", bees=10, gate="Dapper Shop"},
+ }
+ function p:Status(message)
+  if self.status == message then return end
+  self.status = message
+  if self.label then self.label.Text = message end
+ end
+ function p:Enabled()
+  return cfg.toys.prog == true and (cfg.progression.paperplanters == true or cfg.progression.buyplanters == true)
+ end
+ function p:Count(data, item)
+  return tonumber((data.Eggs or {})[item]) or 0
+ end
+ function p:History(data, item)
+  local totals = data.Totals or {}
+  return tonumber(((totals.Purchases or {}).Eggs or {})[item]) or 0,
+   tonumber((totals.EggsReceived or {})[item]) or 0
+ end
+ function p:Owned(entry, data)
+  if self:Count(data, entry.item) > 0 then return true end
+  local purchased, received = self:History(data, entry.item)
+  if purchased > 0 or received > 0 then return true end
+  for _, active in ipairs(tracked.planters or {}) do if active.name == entry.title then return true end end
+  return false
+ end
+ function p:Selected(entry)
+  if entry.paper then return cfg.progression.paperplanters == true end
+  if cfg.progression.buyplanters ~= true then return false end
+  local selected = cfg.progression.planterchoices
+  if type(selected) ~= "table" then return true end
+  for _, value in pairs(selected) do
+   if value then return selected[entry.title] == true or selected[entry.item] == true end
+  end
+  return true
+ end
+ function p:Access(entry, data)
+  local bees = 0
+  for _, column in pairs(data.Honeycomb or {}) do for _ in pairs(column) do bees += 1 end end
+  if bees < entry.bees then return false end
+  local gates = workspace:FindFirstChild("Gates")
+  local gate = gates and gates:FindFirstChild(entry.gate)
+  local door = gate and gate:FindFirstChild("Door")
+  if door and door:IsA("BasePart") and door.CanCollide then return false end
+  return locations[entry.shop] ~= nil
+ end
+ function p:Quote(entry, amount, data)
+  local package = {Category="Eggs", Type=entry.item, Amount=amount}
+  local api = gameApi.ItemPackages
+  for _, name in ipairs({"CanGive", "CanPurchase"}) do
+   if type(api[name]) ~= "function" then return nil end
+   local ok, allowed = pcall(secureCall, api[name], package, data)
+   if not ok or allowed ~= true then return nil end
+  end
+  local ok, costs = pcall(secureCall, api.GetCost, package, data)
+  if not ok or type(costs) ~= "table" then return nil end
+  local list, honey = costs[1] and costs or {costs}, 0
+  if #list == 0 then return nil end
+  for _, cost in ipairs(list) do
+   local amount = tonumber(cost.Amount)
+   if not amount or amount ~= amount or amount < 0 or amount == math.huge then return nil end
+   if cost.Category == "Honey" then honey += amount
+   elseif cost.Category ~= "Eggs" or type(cost.Type) ~= "string"
+    or self:Count(data, cost.Type) < amount then return nil end
+  end
+  if honey > localPlayer.CoreStats.Honey.Value then return nil end
+  return package, honey
+ end
+ function p:Candidate(entry, data)
+  if not self:Selected(entry) or not self:Access(entry, data) then return nil end
+  if not entry.paper and self:Owned(entry, data) then return nil end
+  if entry.paper then
+   local target = math.clamp(math.floor(tonumber(cfg.progression.paperstock) or 3), 1, 100)
+   if self:Count(data, entry.item) >= target then return nil end
+  end
+  -- These shop items are sold one at a time; their quote does not scale with Amount.
+  local package, price = self:Quote(entry, 1, data)
+  if package then return {entry=entry, package=package, price=price} end
+ end
+ function p:Next(data)
+  local best
+  for _, entry in ipairs(self.items) do
+   if os.clock() >= (self.retry and self.retry[entry.item] or 0) then
+    local candidate = self:Candidate(entry, data)
+    if candidate and (not best or entry.paper and not best.entry.paper
+     or entry.paper == best.entry.paper and candidate.price < best.price) then best = candidate end
+   end
+  end
+  return best
+ end
+ function p:Reconcile(data)
+  local pending = self.pending
+  if not pending then return false end
+  if type(data) ~= "table" then return false end
+  local bought, received = self:History(data, pending.entry.item)
+  if self:Count(data, pending.entry.item) > pending.count or bought > pending.bought or received > pending.received then
+   self.pending = nil
+   inventory.planters = nil
+   inventory.time[pending.entry.title] = nil
+   remoteData.time = nil
+   if state.autoProgression then state.autoProgression.nextPlan = 0 end
+   self:Status("Purchased " .. pending.package.Amount .. " " .. pending.entry.title .. ".")
+   return true
+  end
+  if os.clock() >= pending.deadline then
+   self.pending = nil
+   self.retry = self.retry or {}
+   self.retry[pending.entry.item] = os.clock() + 60
+   self:Status("Planter purchase was not confirmed; farming before retry.")
+  else
+   self:Status("Waiting for " .. pending.entry.title .. " purchase confirmation; farming continues.")
+  end
+  return false
+ end
+ function p:Step()
+  if self.busy then
+   if self.worker and coroutine.status(self.worker) ~= "dead" then return true end
+   self.busy, self.worker = false, nil
+  end
+  if state.stop or cfg.rbc.enabled or state.fasttween or not state.hive then return false end
+  if not self.pending and (not self:Enabled() or os.clock() < (self.nextCheck or 0)) then return false end
+  self.nextCheck = os.clock() + 10
+  local data = gameApi:Cache()
+  if type(data) ~= "table" or type(data.Eggs) ~= "table" then return false end
+  if self.pending then
+   if os.clock() >= (self.pending.checkAt or 0) then
+    self.pending.checkAt = os.clock() + 3
+    local ok = pcall(gameApi.CacheUpdate, gameApi)
+    if ok then self:Reconcile(gameApi:Cache()) end
+   end
+   -- Only ends this progression pass; the surrounding macro continues farming.
+   return self.pending ~= nil
+  end
+  if remoteData.pendingPurchase or remoteData.slotPending then return false end
+  local candidate = self:Next(data)
+  if not candidate then self:Status("No selected planter can be bought yet; farming continues."); return false end
+  self.busy, self.worker = true, coroutine.running()
+  local attempted = false
+  local ok, err = pcall(function()
+   local entry = candidate.entry
+   self:Status("Buying " .. entry.title .. ".")
+   local destination = locations[entry.shop]
+   if distanceTo(destination, true) > 10 then goTo(destination, entry.shop) end
+   for purchase = 1, entry.paper and 10 or 1 do
+    if state.stop or cfg.rbc.enabled or not self:Enabled() or not self:Selected(entry) then return end
+    if distanceTo(destination, true) > 12 then return end
+    gameApi:CacheUpdate()
+    data = gameApi:Cache()
+    if type(data) ~= "table" then return end
+    -- Recheck resources, settings, and ownership after travel and before every unit.
+    candidate = self:Candidate(entry, data)
+    if not candidate then return end
+    local bought, received = self:History(data, entry.item)
+    self.pending = {entry=entry, package=candidate.package, count=self:Count(data, entry.item),
+     bought=bought, received=received, deadline=os.clock()+30, checkAt=os.clock()+3}
+    attempted = true
+    local sent, result = pcall(function() return gameApi:Event("ItemPackageEvent", "Purchase", candidate.package) end)
+    if sent and result == false then
+     self.pending = nil
+     self.retry = self.retry or {}
+     self.retry[entry.item] = os.clock() + 60
+     self:Status("Planter purchase rejected; farming before retry.")
+     return
+    end
+    -- Lost replies are reconciled without resending or waiting in the field.
+    local refreshed = pcall(gameApi.CacheUpdate, gameApi)
+    if not refreshed or not self:Reconcile(gameApi:Cache()) then return end
+    if entry.paper and purchase < 10 then task.wait(0.15) end
+   end
+  end)
+  self.busy, self.worker = false, nil
+  if not ok then self.nextCheck=os.clock()+30; logger.warn("Planter progression", err) end
+  return attempted
+ end
 end
 
 -- Website text is advisory data only. Purchases use the game's own costs and requirements.
@@ -70983,6 +71177,28 @@ do
   end
   refresh()
  end
+end
+
+do
+ local folder = controls.progression.AddFolder("Planter Progression", true)
+ local p = state.planterProgression
+ local function changed() p.nextCheck = nil end
+ folder.AddLabel("Optional planter buying while Auto Progression is on. Both options start off.")
+ folder.AddSwitch("Buy Paper Planters for Nectar", changed, "progression", "paperplanters", {
+  Tooltip="Restock Paper Planters for your existing Auto Planters and nectar settings. Keeps your selected nectars and fields.",
+ })
+ folder.AddSlider("Paper Planters To Keep", changed, 1, 100, "progression", "paperstock", {Left=true})
+ folder.AddSwitch("Auto Acquire Reusable Planters", changed, "progression", "buyplanters", {
+  Tooltip="Buy selected missing reusable planters when their shop is unlocked and you can afford the full cost. Skips owned or planted ones; keeps farming when requirements are missing.",
+ })
+ local choices = {}
+ for _, entry in ipairs(p.items) do if not entry.paper then table.insert(choices, entry.title) end end
+ folder.AddDropdown("Planters To Acquire", choices, nil, changed, "progression", "planterchoices", {
+  Multiple=true, Tooltip="Empty means all reusable planters. Buys affordable unlocked choices, cheapest first. Paper Planters use their separate option.",
+ })
+ p.label = folder.AddLabel(p.status)
+ p.label.TextWrapped = true
+ p.label.Size = UDim2.new(1, 0, 0, 42)
 end
 
 do
