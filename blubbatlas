@@ -1408,6 +1408,117 @@ function configStore:Write(path,value)
 	self.lastEncoded=encoded
 	return true
 end
+-- Progression belongs to the Roblox account, not a farming preset.
+configStore.progressionToyKeys = {"prog", "progblender", "route", "routebuilder"}
+function configStore:Same(a, b)
+ if type(a)~="table" or type(b)~="table" then return a==b end
+ for key, value in pairs(a) do if not self:Same(value, b[key]) then return false end end
+ for key in pairs(b) do if a[key]==nil then return false end end
+ return true
+end
+function configStore:Preset(value)
+ local result = self:Clone(value)
+ result.progression = nil
+ if type(result.toys) == "table" then
+  for _, key in ipairs(self.progressionToyKeys) do result.toys[key] = nil end
+ end
+ return result
+end
+function configStore:WritePreset(path, value)
+ local preset = self:Preset(value)
+ if self.lastPresetPath == path and self:Same(preset, self.lastPresetSnapshot) and isfile(path) then return true end
+ self:Write(path, preset)
+ self.lastPresetPath, self.lastPresetEncoded = path, HttpService:JSONEncode(preset)
+ self.lastPresetSnapshot = self:Clone(preset)
+ return true
+end
+function configStore:ProgressionPath()
+ local id = localPlayer.UserId
+ assert(type(id)=="number" and id>0 and id==math.floor(id), "A Roblox account ID is required to save progression")
+ return "atlas/accounts/progression-" .. tostring(id) .. ".json", tostring(id)
+end
+function configStore:ProgressionRecord(value)
+ value = value or cfg
+ local toys = {}
+ for _, key in ipairs(self.progressionToyKeys) do toys[key] = self:Clone(value.toys[key]) end
+ return {version=1, userId=localPlayer.UserId, progression=self:Clone(value.progression), toys=toys}
+end
+function configStore:ValidProgression(record)
+ return type(record)=="table" and record.version==1 and record.userId==localPlayer.UserId
+  and type(record.progression)=="table" and type(record.toys)=="table"
+end
+function configStore:ReadProgression()
+ local path, key = self:ProgressionPath()
+ local memory = _G.AtlasByBlubAccountProgression
+ local entry = type(memory)=="table" and memory[key]
+ if type(entry)~="table" then entry=nil end
+ -- A failed disk write must not replace newer in-process settings with old disk data.
+ if entry and entry.dirty and self:ValidProgression(entry.value) then return self:Clone(entry.value) end
+ for _, candidate in ipairs({path, path .. ".bak"}) do
+  local ok, record = pcall(function() return HttpService:JSONDecode(readfile(candidate)) end)
+  if ok and self:ValidProgression(record) then return record end
+ end
+ if entry and self:ValidProgression(entry.value) then return self:Clone(entry.value) end
+end
+function configStore:SaveProgression(record, force)
+ record = record or self:ProgressionRecord()
+ assert(self:ValidProgression(record), "Invalid account progression settings")
+ local path, key = self:ProgressionPath()
+ local encoded = HttpService:JSONEncode(record)
+ local memory = _G.AtlasByBlubAccountProgression
+ if type(memory)~="table" then memory={}; _G.AtlasByBlubAccountProgression=memory end
+ local previous = memory[key]
+ if not force and self:Same(record, self.lastProgressionSnapshot) and previous and not previous.dirty and isfile(path) then return true end
+ local entry = {value=self:Clone(record), dirty=true}
+ memory[key] = entry
+ if not isfolder("atlas") then makefolder("atlas") end
+ if not isfolder("atlas/accounts") then makefolder("atlas/accounts") end
+ writefile(path .. ".bak", encoded)
+ assert(readfile(path .. ".bak")==encoded, "Progression backup verification failed")
+ writefile(path, encoded)
+ assert(readfile(path)==encoded, "Progression settings verification failed")
+ entry.dirty = false
+ self.lastProgressionEncoded = encoded
+ self.lastProgressionSnapshot = self:Clone(record)
+ return true
+end
+function configStore:ApplyProgression(record)
+ assert(self:ValidProgression(record), "Invalid account progression settings")
+ cfg.progression = self:Clone(self.defaults.progression)
+ mergeTable(cfg.progression, record.progression)
+ for _, key in ipairs(self.progressionToyKeys) do
+  local value = record.toys[key]
+  if value==nil then value=self.defaults.toys[key] end
+  cfg.toys[key] = self:Clone(value)
+ end
+end
+function configStore:LoadProgression(legacy, migrate)
+ local record = self:ReadProgression()
+ if not record then
+  record = self:ProgressionRecord(self.defaults)
+  -- Only an account's previous active preset is eligible for one-time migration.
+  -- New accounts and newly imported presets cannot silently enable automation.
+  if migrate and type(legacy)=="table" then
+   if type(legacy.progression)=="table" then mergeTable(record.progression, legacy.progression) end
+   if type(legacy.toys)=="table" then
+    for _, key in ipairs(self.progressionToyKeys) do
+     if legacy.toys[key]~=nil then record.toys[key]=self:Clone(legacy.toys[key]) end
+    end
+   end
+  end
+ end
+ self:ApplyProgression(record)
+ self.lastProgressionEncoded = nil
+ self.lastProgressionSnapshot = nil
+ local ok, err = pcall(function() self:SaveProgression() end)
+ if not ok then warn("atlas by blub: account progression could not be saved: " .. tostring(err)) end
+end
+function configStore:NeedsSave()
+ return self.lastPresetPath~="atlas/" .. state.config .. ".json"
+  or not self:Same(self:Preset(cfg), self.lastPresetSnapshot)
+  or not self:Same(self:ProgressionRecord(), self.lastProgressionSnapshot)
+end
+
 function configStore:OverlayCustom(target)
 	for group,keys in pairs(self.customKeys) do
 		if type(target[group])~="table" then target[group]={} end
@@ -1418,7 +1529,7 @@ function configStore:OverlayCustom(target)
 	return target
 end
 function configStore:Export(value)
-	local result=self:OverlayCustom(self:Clone(value))
+	local result=self:Preset(self:OverlayCustom(self:Clone(value)))
 	result.webhook=type(result.webhook)=="table" and result.webhook or {}
 	for _,key in ipairs({"url","graphurl","key","disconnectid"}) do result.webhook[key]=nil end
 	return result
@@ -1434,7 +1545,7 @@ function configStore:Import(value)
 	self:OverlayCustom(result)
 	result.webhook=result.webhook or {}
 	for _,key in ipairs({"url","graphurl","key","disconnectid"}) do result.webhook[key]=cfg.webhook[key] end
-	return result
+	return self:Preset(result)
 end
 function configStore:ResetCurrent(expectedConfig)
 	assert(not self.resetting, "Settings are already being reset")
@@ -1443,16 +1554,23 @@ function configStore:ResetCurrent(expectedConfig)
 	assert(type(name) == "string" and name ~= "" and not name:find("[/\\:]") and name == expectedConfig,
 		"The active config changed. Open Reset Settings again.")
 	local previousReady, previousEncoded, previousMemory = self.ready, self.lastEncoded, _G.AtlasByBlubConfig
+	local previousProgression = self:ProgressionRecord()
 	self.ready, self.resetting = false, true
 	local ok, err = pcall(function()
-		self:Write("atlas/" .. name .. ".json", self:Clone(self.defaults))
+		self:WritePreset("atlas/" .. name .. ".json", self.defaults)
 		local pointer = "atlas-" .. localPlayer.Name .. ".json"
 		writefile(pointer, name .. ".json")
 		assert(readfile(pointer) == name .. ".json", "Config selection could not be saved")
+		self:SaveProgression(self:ProgressionRecord(self.defaults), true)
 	end)
 	if not ok then
 		self.ready, self.resetting, self.lastEncoded = previousReady, false, previousEncoded
 		_G.AtlasByBlubConfig = previousMemory
+		local _, key = self:ProgressionPath()
+		_G.AtlasByBlubAccountProgression = _G.AtlasByBlubAccountProgression or {}
+		_G.AtlasByBlubAccountProgression[key] = {value=previousProgression, dirty=true}
+		self.lastPresetEncoded, self.lastProgressionEncoded = nil, nil
+		self.lastPresetSnapshot, self.lastProgressionSnapshot = nil, nil
 		error(err, 0)
 	end
 	-- Keep old controls and the startup flush from saving the old values during reload.
@@ -1461,10 +1579,8 @@ function configStore:ResetCurrent(expectedConfig)
 end
 
 configStore.customKeys={
- toys={"routebuilder"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
- progression={"paperplanters","paperstock","buyplanters","planterchoices","adaptive","adaptiveprofile","adaptiveonline","adaptivehive","adaptivecraft","adaptivetickets","adaptivelevel","adaptivefields","adaptivepriorities","guidingreserve","amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax"},
 	autofarm={"betterlineups","gooundersmiley","lineupbuffs"},
 	planters={"optimize"},
 	rbc={"autoglitter","avoidcrowds","betterrefreshflames","closecogmowers","closecogturrets","closeenemies","closeroundsonly","cloudminround","cloudreserve","cloudstalldelay","cloudvial","cloudvialmode","cloudvialrounds","combatdistance","enemyclearance","glitterfields","glitterhivecolor","glitterrounds","glitterstall","glittertrigger","goodcogupgrades","improveddodging","lowhealthretreat","outlinebrightness","outlinehue","outlineneon","outlinethickness","petalmargin","qolpuffalerts","qolpuffhighlight","qolrares","rainbowspeed","rainbowui","retreathealth","shorthops","smartlinks","linkthreshold","dodgetoxin","mechroundpriority","prioritybees","questpreferences","roundquests","smileydetour","starsawcogmowers","starsawcogturrets","stingerreserve","trackstarsaws","trailhue","uibrightness","uihue","uioutline","viewhitboxes","viewmovementtrail"},
@@ -1477,7 +1593,8 @@ local function saveConfig(cacheOnly)
 		if cacheOnly then
 			writefile("atlascache-"..localPlayer.Name..".json",HttpService:JSONEncode(cache))
 		else
-			configStore:Write("atlas/"..state.config..".json",cfg)
+			configStore:SaveProgression()
+			configStore:WritePreset("atlas/"..state.config..".json",cfg)
 			writefile("atlas-"..localPlayer.Name..".json",state.config..".json")
 		end
 	end)
@@ -5192,7 +5309,7 @@ do
 		end
 		label("Title", "Reset Settings", 12, 24).TextSize = 16
 		label("Question", "Are you sure you want to clear all settings?", 45, 42)
-		label("Description", "Resets every setting in \"" .. configName .. "\" to defaults, saves it, and reloads Atlas.", 92, 56)
+		label("Description", "Resets this config and this account's progression to defaults, then reloads Atlas. Other accounts are kept.", 92, 56)
 		local yes = uiParts.button:Clone()
 		yes.Name, yes.Text = "Yes", "Yes"
 		yes.Position, yes.Size = UDim2.new(0.5, -132, 1, -48), UDim2.new(0, 124, 0, 30)
@@ -69112,7 +69229,7 @@ if not isfolder("atlas") then
 end
 
 configStore.defaults = configStore:Clone(cfg)
-writefile("atlas/default.json", HttpService:JSONEncode(cfg))
+writefile("atlas/default.json", HttpService:JSONEncode(configStore:Preset(cfg)))
 
 do
 	local requested=_G.AtlasByBlubRequestedConfig
@@ -69122,7 +69239,8 @@ do
 	if type(filename)~="string" or filename:find("[/\\:]") or not filename:match("%.json$") then filename="Preset 1.json" end
 	state.config=filename:gsub("%.json$","")
 	local loaded=configStore:Read("atlas/"..filename)
-	if loaded then mergeTable(cfg,loaded) end
+	if loaded then mergeTable(cfg,configStore:Preset(loaded)) end
+	configStore:LoadProgression(loaded, ok and pointer==filename)
 end
 
 if isfile("atlascache-" .. localPlayer.Name .. ".json") then
@@ -70892,6 +71010,7 @@ do
     local folder = controls.progression.AddFolder("Route Builder")
     controls.routeBuilderFolder=folder
     controls["Auto Progression"] = folder.AddSwitch("Auto Progression", nil, "toys", "prog")
+    folder.AddLabel("Progression settings and routes are remembered per Roblox account, independently of configs.")
     folder.AddButton("Auto-detect route", function()
         local accepted, message = builder:DetectRoute()
         if accepted then
@@ -72356,13 +72475,16 @@ more accurate dodging]],
 				end)
 
 				configDropdown.SetValue(config2)
+				Settings.AddLabel("Loading or importing a config keeps this account's progression settings and route.")
 
 				for _, configPath in ipairs(listfiles("atlas")) do
 					local normalizedPath = string.gsub(configPath, "\\", "/")
 
-					if not (normalizedPath == "atlas/default.json" or normalizedPath == "atlas/default.json" or not string.match(normalizedPath, "%.json$")) then
+					local parent = normalizedPath:match("^(.*)/[^/]+$")
+					local rootName = (not parent or parent=="atlas" or parent:match("/atlas$")) and normalizedPath:match("([^/]+)%.json$")
+					if rootName and rootName ~= "default" and not rootName:match("^progression%-amulets%-%d+$") then
 						local add = configDropdown.Add
-						local configName = string.gsub(string.gsub(normalizedPath, "atlas/", ""), ".json", "")
+						local configName = rootName
 						add(configName)
 					end
 				end
@@ -72386,7 +72508,7 @@ more accurate dodging]],
 					else
 						configDropdown.Remove(config2)
 						configDropdown.Add(config3)
-						writefile("atlas/" .. config3 .. ".json", readfile("atlas/" .. config2 .. ".json"))
+						configStore:WritePreset("atlas/" .. config3 .. ".json", assert(configStore:Read("atlas/" .. config2 .. ".json"), "Config could not be read"))
 						delfile("atlas/" .. config2 .. ".json")
 
 						if state.config == config2 then
@@ -72420,7 +72542,7 @@ more accurate dodging]],
 				end, 175)
 
 				Settings.AddButton("Reset Settings", function() ui.ConfirmResetSettings() end, 110)
-				Settings.AddLabel("Reset all current config settings to defaults. Requires Yes confirmation.")
+				Settings.AddLabel("Reset this config and this account's progression to defaults. Requires Yes confirmation.")
 
 				Settings.AddButton("Delete Config", function()
 					if not isfile("atlas/" .. config2 .. ".json") then
@@ -72462,13 +72584,13 @@ more accurate dodging]],
 					end
 
 					if presetType == "Default" then
-						writefile("atlas/" .. fileName, readfile("atlas/default.json"))
+						configStore:WritePreset("atlas/" .. fileName, configStore.defaults)
 					elseif presetType ~= "Blue" then
 						if presetType == "Red" then
-							writefile("atlas/" .. fileName, game:HttpGet(getUrl("configred.json")))
+							configStore:WritePreset("atlas/" .. fileName, HttpService:JSONDecode(game:HttpGet(getUrl("configred.json"))))
 						end
 					else
-						writefile("atlas/" .. fileName, game:HttpGet(getUrl("configblue.json")))
+						configStore:WritePreset("atlas/" .. fileName, HttpService:JSONDecode(game:HttpGet(getUrl("configblue.json"))))
 					end
 
 					ui.Notify("Config", "Created config " .. string.gsub(fileName, ".json", ""))
@@ -72504,7 +72626,7 @@ more accurate dodging]],
 						local add = configDropdown.Add
 						local baseName = string.gsub(fileName, ".json", "")
 						add(baseName)
-						configStore:Write("atlas/" .. fileName,result)
+						configStore:WritePreset("atlas/" .. fileName,result)
 						ui.Notify("Config", "Imported config as " .. string.gsub(fileName, ".json", ""))
 					end
 				end, nil, nil, { Clear = true, Size = 200 })
@@ -73685,8 +73807,8 @@ end
 				if not cfg or not state or not configStore.ready then return end
 				if configStore.checked and os.clock()-configStore.checked<0.5 then return end
 				configStore.checked=os.clock()
-				local ok,encoded=pcall(HttpService.JSONEncode,HttpService,cfg)
-				if ok and encoded~=configStore.lastEncoded then saveConfig() end
+				local ok,changed=pcall(function() return configStore:NeedsSave() end)
+				if ok and changed then saveConfig() end
 			end))
 
 			return
