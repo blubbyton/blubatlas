@@ -666,6 +666,7 @@ local cfg = {
 		enabled = false,
 		preset = "Blue",
 		buydrives = {},
+		usedrives = {},
 		usedrivesonrounds = "",
 		struggling = false,
 		driveruns = false,
@@ -64736,7 +64737,8 @@ end
 				rbcAmuletCheck()
 			end
 		elseif not (not rbc.challenge.Visible or not (rbc.challenge.Position.X.Scale < 0.9)) then
-			if not rbc.disableusedrives and not (not cfg.rbc.usedrives.Blue and not cfg.rbc.usedrives.Red and not cfg.rbc.usedrives.White and not cfg.rbc.usedrives.Glitched) then
+			if not rbc.disableusedrives and type(cfg.rbc.usedrives)=="table"
+                and (cfg.rbc.usedrives.Blue==true or cfg.rbc.usedrives.Red==true or cfg.rbc.usedrives.White==true or cfg.rbc.usedrives.Glitched==true) then
 				local exitTo = nil
 
 				for _, child in ipairs(rbc.frame.MainFrame.BeeLog:GetChildren()) do
@@ -64753,15 +64755,16 @@ end
 						if RunService.Heartbeat:Wait() then
 							local hasSpareDrive = nil
 
-							for k in pairs(cfg.rbc.usedrives) do
+							for _, k in ipairs({"Blue", "Red", "White", "Glitched"}) do
+                                if cfg.rbc.usedrives[k]~=true then continue end
 								local driveCount = inventory:Get(k .. " Drive", true) or 0
 								inventory.time[k .. " Drive"] = nil
 
-								if driveCount > 1 then
+								if driveCount > 1 and cfg.rbc.usedrives[k]==true then
 									hasSpareDrive = true
 								end
 
-								if driveCount > 0 and inventory:Use(k .. " Drive", true) then
+								if driveCount > 0 and cfg.rbc.usedrives[k]==true and inventory:Use(k .. " Drive", true) then
 									task.wait(0.25)
 								end
 							end
@@ -71795,10 +71798,9 @@ end
 				local rbcQuestFolder = controls.rbc.AddFolder("Quest Settings", true)
 				local rbcOptFolder = controls.rbc.AddFolder("RBC Optimization", true)
 				rbcOptFolder.AddSwitch("Daily Round 25 Optimization", function(enabled)
-					if enabled then
+					if enabled and configStore.ready then
 						cfg.rbc.maxround = 25
 						cfg.rbc.closeroundsonly = true
-						cfg.rbc.usedrives = { Blue = true, Red = true, White = true, Glitched = true }
 						saveConfig()
 						rbcFolder:Refresh()
 						ui.Notify("Round 25 Opt", "Applied round-25 optimization settings")
@@ -71818,8 +71820,7 @@ end
 				rbcOptFolder.AddSwitch("Use Drives On Certain Rounds", nil, "rbc", "usedrivesonrounds")
 				rbcOptFolder.AddSwitch("If Struggling", nil, "rbc", "struggling")
 				rbcOptFolder.AddSwitch("Drive Runs", function(enabled)
-					if enabled then
-						cfg.rbc.usedrives = { Blue = true, Red = true, White = true, Glitched = true }
+					if enabled and configStore.ready then
 						cfg.rbc.maxround = 25
 						cfg.rbc.usedrivesonrounds = "1,2,3,4,5"
 						saveConfig()
