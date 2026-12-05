@@ -6647,6 +6647,39 @@ input.amuletQuestion = function(owner, question)
  return message:find("amulet", 1, true) ~= nil
   and (message:find("equip", 1, true) ~= nil or message:find("replace", 1, true) ~= nil)
 end
+input.amuletGroup = function(owner, title)
+ for _, group in ipairs({"King Beetle", "Stick Bug", "Shell", "Cog", "Ant", "Moon", "Star"}) do
+  if title:find(group .. " Amulet", 1, true) then return group end
+ end
+end
+input.amuletUpgradeAllowed = function(owner, title, data)
+ local group = owner:amuletGroup(title)
+ data = data or gameApi:Cache()
+ if not group or type(data) ~= "table" or type(data.Amulets) ~= "table" then return false end
+ local current = data.Amulets[group]
+ if not current then return true end
+ -- Every existing non-Star amulet is kept. Stars may only advance to a higher tier.
+ if group ~= "Star" or type(current) ~= "table" then return false end
+ local currentRank, offeredRank
+ for rank, tier in ipairs({"Bronze", "Silver", "Gold", "Diamond", "Supreme"}) do
+  if current.Type == tier .. " Star Amulet" then currentRank = rank end
+  if title:find(tier .. " Star Amulet", 1, true) then offeredRank = rank end
+ end
+ return currentRank ~= nil and offeredRank ~= nil and offeredRank > currentRank
+end
+input.amuletAutomationEnabled = function(owner, title)
+ local group = owner:amuletGroup(title)
+ if not group then return false end
+ local key = ({Ant = "ant", Moon = "moon", Star = "star"})[group]
+ local progression = state.amuletProgression
+ if key and progression and cfg.progression.amuletprogression == true and cfg.progression["amulet" .. key] == true then
+  local pending = progression:Ledger().pending
+  if pending and pending.kind == group and title:find(pending.expected, 1, true) then return true end
+ end
+ if group == "Star" and threads:Get("Auto Star Amulet") or group == "Moon" and threads:Get("Auto Moon Amulet") then return true end
+ local legacy = ({Ant = "ant", Cog = "rbc", Shell = "snail", ["King Beetle"] = "kb", ["Stick Bug"] = "sb"})[group]
+ return legacy ~= nil and cfg.amulet[legacy] == true
+end
 input.amuletDecisionActive = function(owner)
  local decision = state.amuletDecision
  if decision and coroutine.status(decision.worker) ~= "dead" then return true end
@@ -6662,10 +6695,11 @@ input.chooseAmulet = function(owner, accept, expected, blockingGui)
  local frame = popup and popup:FindFirstChild("AmuletFrame")
  local title = frame and frame:FindFirstChild("Title")
  local question = screen and screen:FindFirstChild("QuestionBox")
- local confirming = accept and owner:amuletQuestion(question)
+ local confirming = owner:amuletQuestion(question)
  if not popup or not title or not string.find(title.Text, expected, 1, true)
   or not popup.Visible and not confirming then return false end
- if question and question.Visible and (not accept or not owner:amuletQuestion(question)) then return false end
+ if question and question.Visible and not confirming then return false end
+ if not owner:amuletAutomationEnabled(title.Text) then return false end
  local decision = {worker = coroutine.running()}
  state.amuletDecision = decision
  local originalTitle, started = title.Text, os.clock()
@@ -6677,16 +6711,19 @@ input.chooseAmulet = function(owner, accept, expected, blockingGui)
    if state.stop and not allowStopped then break end
    question = screen:FindFirstChild("QuestionBox")
    if not popup.Parent or title.Text ~= originalTitle
-    or not popup.Visible and not (accept and owner:amuletQuestion(question)) then break end
+    or not popup.Visible and not owner:amuletQuestion(question) then break end
    if blockingGui and blockingGui.Visible and blockingGui ~= question then break end
+   if not owner:amuletAutomationEnabled(originalTitle) then break end
+   -- Recheck immediately before each click, including after the confirmation opens.
+   if accept and not owner:amuletUpgradeAllowed(originalTitle) then accept = false end
    if question and question.Visible then
-    if not accept or not owner:amuletQuestion(question) then break end
+    if not owner:amuletQuestion(question) then break end
     questionSeen = questionSeen or os.clock()
     -- QuestionBox deliberately ignores input during its opening 0.2 seconds.
     if os.clock() - questionSeen >= 0.25 and os.clock() - lastClick >= 0.6 and confirmAttempts < 3 then
      local box = question:FindFirstChild("Box")
-     local yes = box and box:FindFirstChild("YesButton")
-     if yes and owner:queueAmuletButton(yes) then lastClick = os.clock(); confirmAttempts += 1 end
+     local button = box and box:FindFirstChild(accept and "YesButton" or "NoButton")
+     if button and owner:queueAmuletButton(button) then lastClick = os.clock(); confirmAttempts += 1 end
     end
    elseif not questionSeen and os.clock() - started >= 0.55 and os.clock() - lastClick >= 0.6 and replaceAttempts < 3 then
     -- The reward popup also ignores clicks for the first 0.5 seconds.
@@ -43072,6 +43109,11 @@ do
 					local activateButton = gameGui.ActivateButton
 
 					while true do
+                        if not input:amuletUpgradeAllowed(cfg.amulet.star3 .. " Star Amulet") then
+                            ui.Notify("Auto Star Amulet", "Keeping your existing amulet. Only a higher Star tier can replace it.")
+                            controls["Auto Star Amulet"].Set(false)
+                            return
+                        end
 						if localPlayer.CoreStats.Honey.Value > 1e10 then
 							if not RunService.Heartbeat:Wait() then
 								return
@@ -43152,6 +43194,11 @@ do
 					local activateButton = gameGui.ActivateButton
 
 					while true do
+                        if not input:amuletUpgradeAllowed("Moon Amulet") then
+                            ui.Notify("Auto Moon Amulet", "Keeping your existing amulet. Only a higher Star tier can replace it.")
+                            controls["Auto Moon Amulet"].Set(false)
+                            return
+                        end
 						if not string.find(input:pressActivateButton(), "You need") then
 							if not RunService.Heartbeat:Wait() then
 								return
@@ -67050,15 +67097,9 @@ do
         cfg.progression.amuletprogression = enabled == true
         self.nextCheck = nil
         if enabled then
-            local config = cfg.progression
-            if not config.amuletant and not config.amuletmoon and not config.amuletstar then
-                for _, key in ipairs({"amuletant", "amuletmoon", "amuletstar"}) do
-                    config[key] = true
-                    if self.switches and self.switches[key] then self.switches[key].Set(true) end
-                end
-                saveConfig()
-            end
-            self:Status(state.stop and "Stopped. Resume the macro to check amulets." or "Checking selected amulets...")
+            local selected = cfg.progression.amuletant or cfg.progression.amuletmoon or cfg.progression.amuletstar
+            self:Status(not selected and "Select the amulet types you want to acquire. All types start off."
+                or state.stop and "Stopped. Resume the macro to check amulets." or "Checking selected amulets...")
         else
             self:Status("Amulet progression is off.")
         end
@@ -67134,6 +67175,7 @@ do
 
     function progression:Next(data, bees)
         local config, owned = cfg.progression, data.Amulets or {}
+        if type(data.Amulets) ~= "table" then self.blocker = "Waiting for equipped amulet data; farming continues."; return nil end
         local toys = workspace:FindFirstChild("Toys")
         if not toys then self.blocker = "Waiting for the amulet generators to load."; return nil end
         self.blocker = nil
@@ -67173,6 +67215,7 @@ do
         if state.stop or cfg.progression.amuletprogression ~= true then return false end
         local pending = self:Ledger().pending
         if not pending then return false end
+        if cfg.progression["amulet" .. string.lower(pending.kind)] ~= true then return false end
         local playerGui = localPlayer:FindFirstChild("PlayerGui")
         local screen = playerGui and playerGui:FindFirstChild("ScreenGui")
         if not screen then return false end
@@ -67189,6 +67232,7 @@ do
             pending.popupSeenAt = os.time()
             self:Save()
         end
+        gameApi:CacheUpdate()
         if not input:chooseAmulet(true, pending.expected) then return false end
         gameApi:CacheUpdate()
         self:Sync(gameApi:Cache())
@@ -67237,7 +67281,14 @@ do
             if state.stop or cfg.progression.amuletprogression ~= true then return end
             if distanceTo(action.toy.Platform.Position, true) > 12 then return end
             gameApi:CacheUpdate()
-            local ready, reason = self:Ready(action.toy, gameApi:Cache())
+            local currentData = gameApi:Cache()
+            if cfg.progression["amulet" .. string.lower(action.kind)] ~= true then return end
+            if not input:amuletUpgradeAllowed(action.expected, currentData) then
+                self:Sync(currentData)
+                self:Status("Keeping your existing amulet; farming continues.")
+                return
+            end
+            local ready, reason = self:Ready(action.toy, currentData)
             if not ready then self:Status(reason); return end
             local pending = {kind = action.kind, tier = action.tier, expected = action.expected, started = os.time()}
             ledger.pending = pending
@@ -70939,13 +70990,13 @@ do
     local progression = state.amuletProgression
     progression.switches = {}
     folder.AddSwitch("Amulet Progression", function(enabled) progression:SetEnabled(enabled) end, "progression", "amuletprogression", {
-        Tooltip = "Runs independently of gear progression. Enabling with no types selected selects Ant, Moon, and Star. All options start off in a new config.",
+        Tooltip = "Off by default. Select each amulet type yourself; enabling this switch does not enable any other amulet settings. Keeps existing Ant and Moon amulets.",
     })
     local function changed() progression.nextCheck = nil end
     progression.switches.amuletant = folder.AddSwitch("Get Ant Amulet at 20 Bees", changed, "progression", "amuletant")
     progression.switches.amuletmoon = folder.AddSwitch("Get First Moon Amulet", changed, "progression", "amuletmoon")
     progression.switches.amuletstar = folder.AddSwitch("Upgrade Star Amulet Once Per Tier", changed, "progression", "amuletstar", {
-        Tooltip = "Checks your equipped tier and generator requirements. Generates each new tier once and accepts the replacement. History is saved per account across configurations.",
+        Tooltip = "Off by default. Only buys and equips a higher Star tier; never rerolls the same tier or equips a lower tier. Each new tier is attempted once, with history saved per account.",
     })
     state.amuletProgression.label = folder.AddLabel(state.amuletProgression.status)
     state.amuletProgression.label.TextWrapped = true
