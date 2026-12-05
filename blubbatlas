@@ -6613,6 +6613,108 @@ input.pressButton = function(owner, button, v63, v64, useActivated)
 	RunService.Heartbeat:Wait()
 end
 
+-- Game button handlers may wait for QuestionBox.Ask. Dispatch them as UI events,
+-- so the automation remains free to answer the second dialog.
+input.amuletButtonBusy = setmetatable({}, {__mode = "k"})
+input.queueAmuletButton = function(owner, button)
+ if not button or owner.amuletButtonBusy[button] then return false end
+ owner.amuletButtonBusy[button] = true
+ local invoke, fallback = secureCall, owner.pressButton
+ task.spawn(function()
+  local ok, err = pcall(function()
+   local callbacks = {}
+   if getconnections then
+    local read, connections = pcall(getconnections, button.MouseButton1Click)
+    if read then for _, connection in ipairs(connections) do
+     if type(connection.Function) == "function" then table.insert(callbacks, connection.Function) end
+    end end
+   end
+   if #callbacks == 0 then fallback(owner, button, true, true)
+   else
+    for _, callback in ipairs(callbacks) do invoke(callback) end
+   end
+  end)
+  owner.amuletButtonBusy[button] = nil
+  if not ok and logger then logger.warn("Amulet button", err) end
+ end)
+ return true
+end
+input.amuletQuestion = function(owner, question)
+ if not question or not question.Visible then return false end
+ local box = question:FindFirstChild("Box")
+ local text = box and box:FindFirstChild("TextBox")
+ local message = text and string.lower(text.Text) or ""
+ return message:find("amulet", 1, true) ~= nil
+  and (message:find("equip", 1, true) ~= nil or message:find("replace", 1, true) ~= nil)
+end
+input.amuletDecisionActive = function(owner)
+ local decision = state.amuletDecision
+ if decision and coroutine.status(decision.worker) ~= "dead" then return true end
+ state.amuletDecision = nil
+ return false
+end
+input.chooseAmulet = function(owner, accept, expected, blockingGui)
+ if owner:amuletDecisionActive() then return true end
+ if type(expected) ~= "string" or expected == "" then return false end
+ local playerGui = localPlayer:FindFirstChild("PlayerGui")
+ local screen = playerGui and playerGui:FindFirstChild("ScreenGui")
+ local popup = screen and screen:FindFirstChild("RewardsPopUp")
+ local frame = popup and popup:FindFirstChild("AmuletFrame")
+ local title = frame and frame:FindFirstChild("Title")
+ local question = screen and screen:FindFirstChild("QuestionBox")
+ local confirming = accept and owner:amuletQuestion(question)
+ if not popup or not title or not string.find(title.Text, expected, 1, true)
+  or not popup.Visible and not confirming then return false end
+ if question and question.Visible and (not accept or not owner:amuletQuestion(question)) then return false end
+ local decision = {worker = coroutine.running()}
+ state.amuletDecision = decision
+ local originalTitle, started = title.Text, os.clock()
+ local questionSeen, lastClick = nil, -math.huge
+ local replaceAttempts, confirmAttempts = 0, 0
+ local allowStopped = threads:Get("Auto Star Amulet") or threads:Get("Auto Moon Amulet")
+ local ok, err = pcall(function()
+  while os.clock() - started < 8 do
+   if state.stop and not allowStopped then break end
+   question = screen:FindFirstChild("QuestionBox")
+   if not popup.Parent or title.Text ~= originalTitle
+    or not popup.Visible and not (accept and owner:amuletQuestion(question)) then break end
+   if blockingGui and blockingGui.Visible and blockingGui ~= question then break end
+   if question and question.Visible then
+    if not accept or not owner:amuletQuestion(question) then break end
+    questionSeen = questionSeen or os.clock()
+    -- QuestionBox deliberately ignores input during its opening 0.2 seconds.
+    if os.clock() - questionSeen >= 0.25 and os.clock() - lastClick >= 0.6 and confirmAttempts < 3 then
+     local box = question:FindFirstChild("Box")
+     local yes = box and box:FindFirstChild("YesButton")
+     if yes and owner:queueAmuletButton(yes) then lastClick = os.clock(); confirmAttempts += 1 end
+    end
+   elseif not questionSeen and os.clock() - started >= 0.55 and os.clock() - lastClick >= 0.6 and replaceAttempts < 3 then
+    -- The reward popup also ignores clicks for the first 0.5 seconds.
+    local button = popup:FindFirstChild(accept and "YesButton" or "NoButton")
+    if button and owner:queueAmuletButton(button) then lastClick = os.clock(); replaceAttempts += 1 end
+   end
+   task.wait(0.05)
+  end
+ end)
+ if state.amuletDecision == decision then state.amuletDecision = nil end
+ if not ok and logger then logger.warn("Amulet confirmation", err) end
+ return true
+end
+input.finishAmuletConfirmation = function(owner)
+ if owner:amuletDecisionActive() then return true end
+ if state.stop and not threads:Get("Auto Star Amulet") and not threads:Get("Auto Moon Amulet") then return false end
+ local playerGui = localPlayer:FindFirstChild("PlayerGui")
+ local screen = playerGui and playerGui:FindFirstChild("ScreenGui")
+ local question = screen and screen:FindFirstChild("QuestionBox")
+ local popup = screen and screen:FindFirstChild("RewardsPopUp")
+ local frame = popup and popup:FindFirstChild("AmuletFrame")
+ local title = frame and frame:FindFirstChild("Title")
+ if title and title.Text:find("Amulet", 1, true) and owner:amuletQuestion(question) then
+  return owner:chooseAmulet(true, title.Text)
+ end
+ return false
+end
+
 input.pressActivateButton = function(owner, shouldPress, throwIfBlocked)
 	waitForLanding()
 	local activateButton = gameGui.ActivateButton
@@ -42933,40 +43035,19 @@ do
 		end
 
 		handleAmuletPopup = function(blockingGui)
+            if input:finishAmuletConfirmation() then return end
             if state.amuletProgression and state.amuletProgression:TryAccept() then return end
 			local rewardsPopUp = localPlayer.PlayerGui.ScreenGui.RewardsPopUp
 			local text = rewardsPopUp.AmuletFrame.Title.Text
 			local amuletKind = cfg.amulet.ant and string.find(text, "Ant Amulet") ~= nil and "ant" or cfg.amulet.kb and string.find(text, "King Beetle Amulet") ~= nil and "kb" or cfg.amulet.rbc and string.find(text, "Cog Amulet") ~= nil and "rbc" or cfg.amulet.sb and string.find(text, "Stick Bug Amulet") ~= nil and "sb" or cfg.amulet.snail and string.find(text, "Shell Amulet") ~= nil and "snail"
 
 			if not (not amuletKind or not cfg.amulet[amuletKind .. "2"] and not (not cfg.amulet[amuletKind .. "4"] or not string.find(text, cfg.amulet[amuletKind .. "3"]))) then
-				local noButton = rewardsPopUp.NoButton
-
-				while (not blockingGui or not blockingGui.Visible) and rewardsPopUp.Visible do
-					input:pressButton(noButton, true, true)
-				end
+				input:chooseAmulet(false, text, blockingGui)
 			elseif amuletKind then
 				if not amuletMatches(cfg.amulet[amuletKind .. "4"], text) then
-					local noButton = rewardsPopUp.NoButton
-
-					while (not blockingGui or not blockingGui.Visible) and rewardsPopUp.Visible do
-						input:pressButton(noButton, true, true)
-					end
+					input:chooseAmulet(false, text, blockingGui)
 				else
-					local questionBox = localPlayer.PlayerGui.ScreenGui.QuestionBox
-					local yesButton = rewardsPopUp.YesButton
-					local now = os.clock()
-
-					while not questionBox.Visible and os.clock() - now < 2 do
-						input:pressButton(yesButton, true, true)
-					end
-
-					if questionBox.Visible then
-						local yesButton2 = questionBox.Box.YesButton
-
-						while questionBox.Visible do
-							input:pressButton(yesButton2, true, true)
-						end
-					end
+					input:chooseAmulet(true, text, blockingGui)
 				end
 			end
 		end
@@ -43145,6 +43226,8 @@ do
 	end
 
 	closePopups = function()
+        if input:finishAmuletConfirmation() then return end
+        if state.amuletProgression and state.amuletProgression:TryAccept() then return end
 		local dialog = gameGui.Dialog
 		local beeStats = localPlayer.PlayerGui.ScreenGui.BeeStats
 		local beePopUp = localPlayer.PlayerGui.ScreenGui.BeePopUp
@@ -43174,6 +43257,7 @@ do
 			end
 		end
 
+        if input:finishAmuletConfirmation() then return end
 		if questionBox.Visible then
 			local noButton = questionBox.Box.NoButton
 
@@ -67101,15 +67185,11 @@ do
         if not matching and not confirming then return false end
         if os.clock() < (self.nextAcceptAt or 0) then return true end
         self.nextAcceptAt = os.clock() + 0.25
-        if confirming then
-            input:pressButton(question.Box.YesButton, true, true)
-        else
-            if not pending.popupSeenAt or os.time() - pending.popupSeenAt > 10 then
-                pending.popupSeenAt = os.time()
-                self:Save()
-            end
-            input:pressButton(popup.YesButton, true, true)
+        if not pending.popupSeenAt or os.time() - pending.popupSeenAt > 10 then
+            pending.popupSeenAt = os.time()
+            self:Save()
         end
+        if not input:chooseAmulet(true, pending.expected) then return false end
         gameApi:CacheUpdate()
         self:Sync(gameApi:Cache())
         return true
@@ -68740,6 +68820,7 @@ end
 
 	threads:Add("Stats", function()
 		while task.wait(1) do
+			input:finishAmuletConfirmation()
 			if state.autoProgression then state.autoProgression:Tick() end
 			if state.dev then local ok,err=pcall(function() state.dev:Update() end);if not ok then state.dev:Record("Panel error",err) end end
 			local n = os.clock() - state.start
