@@ -1327,6 +1327,20 @@ gameApi.CacheSet = function(api, ...)
 end
 
 gameApi.Event = function(api, eventName, ...)
+ if eventName=="ConstructHiveCellFromEgg" and cfg and cfg.toys.prog then
+  local x,y,item,amount=...
+  if item=="RoyalJelly" then
+   local honeycomb=api:Cache("Honeycomb")
+   local keeper=state.hiveProgression
+   local allowed,reason=false,"Waiting for current hive data."
+   if keeper and keeper.CanReplaceCell and amount==1 then allowed,reason=keeper:CanReplaceCell(x,y,honeycomb) end
+   if amount~=1 then reason="Keep counts require one Royal Jelly per roll." end
+   if not allowed then
+    if keeper and keeper.Status then keeper:Status(reason) end
+    return api:Cache({"Eggs","RoyalJelly"}) or 0,false,honeycomb
+   end
+  end
+ end
  if state.dev then state.dev:Record("Action",eventName) end
 	local remote = api.Events[eventName]
 	if not remote:IsA("RemoteEvent") then
@@ -62671,7 +62685,8 @@ do
 											end
 										end
 
-										if not v141 and (not autoquest.rjbl or not autoquest.rjbl[type_]) and (type_ == "Basic" or type_ == "Bomber" or type_ == "Brave" or type_ == "Bumble" or type_ == "Cool" or type_ == "Hasty" or type_ == "Looker" or type_ == "Rad" or type_ == "Rascal" or type_ == "Stubborn") then
+										if not v141 and (not cfg.toys.prog or state.hiveProgression:CanReplaceCell(tonumber(string.sub(k,2)),tonumber(string.sub(k2,2)),Honeycomb))
+                                        and (not autoquest.rjbl or not autoquest.rjbl[type_]) and (type_ == "Basic" or type_ == "Bomber" or type_ == "Brave" or type_ == "Bumble" or type_ == "Cool" or type_ == "Hasty" or type_ == "Looker" or type_ == "Rad" or type_ == "Rascal" or type_ == "Stubborn") then
 											v139 = { Col = k, Row = k2 }
 											break
 										end
@@ -66112,7 +66127,8 @@ end
 							end
 						end
 
-						if not isGifted and inventory:Has({ ["Royal Jelly"] = 1 }) then
+						if not isGifted and state.hiveProgression:CanReplaceCell(tonumber(string.sub(k,2)),tonumber(string.sub(k2,2)),honeycomb)
+                            and inventory:Has({ ["Royal Jelly"] = 1 }) then
 							logger.log("Applying royal jelly to cell", k .. ",", k2)
 							gameApi:Event("PlayerSettingsEvent", "RollToLegendary", false)
 							gameApi:Event("PlayerSettingsEvent", "RollToMythic", false)
@@ -67403,7 +67419,7 @@ do
   for _,cell in ipairs(cells) do
    local kind=cell.bee.Type
    local surplus=(counts[kind] or 0)-(goals[kind] or 0)
-   if not p:Protected(cell.bee) and (mode or surplus>0) and (normal[kind] or 0)>p:Quota(kind,false) then
+   if (mode or surplus>0) and p:CanReplace(cell,cells,normal) then
     local score=((goals[kind] or 0)==0 and 3000 or 0)+math.min(50,surplus)*30-(tonumber(cell.bee.Lvl) or 1)*25
     if kind=="Basic" then score+=100 end
     if cfg.progression.prioritytypes[kind] then score-=250 end
@@ -67734,7 +67750,13 @@ do
  end
  function p:Quota(kind,gifted)
   local c=cfg.progression
-  local configured=(gifted and c.giftedcounts or c.ungiftedcounts)[kind]
+  local group=gifted and "gifted" or "ungifted"
+  local counts=c[group.."counts"] or {}
+  local configured=counts[kind]
+  local selection=c[group.."selection"] or {}
+  if selection[kind]==true and (configured==nil or (tonumber(configured) or 0)<=0) then
+   return math.clamp(tonumber(c[group.."count"]) or (gifted and 1 or 4),0,50)
+  end
   if configured~=nil then return math.clamp(tonumber(configured) or 0,0,50) end
   if gifted then return 1 end
   if c.prefercolor and c.color=="Blue" and c.keepblue and (kind=="Frosty" or kind=="Bubble") then return 4 end
@@ -67742,12 +67764,30 @@ do
   return 0
  end
  function p:Protected(bee)
-  return self.mythics[bee.Type] or self.events[bee.Type] or self:Gifted(bee)
+  return bee and (self.mythics[bee.Type] or self.events[bee.Type] or self:Gifted(bee))
+ end
+ function p:CanReplace(cell,cells,normal)
+  local bee=cell and cell.bee
+  if not bee or type(bee.Type)~="string" then return false,"Waiting for an occupied hive cell." end
+  if self:Protected(bee) then return false,"Protected gifted, mythic or event bee; skipped." end
+  if not normal then local _,counts=self:Counts(cells or {});normal=counts end
+  local count=normal[bee.Type] or 0
+  local minimum=self:Quota(bee.Type,false)
+  if count<=minimum then return false,"Keeping "..bee.Type.." ("..count.." present; minimum "..minimum..")." end
+  return true
+ end
+ function p:CanReplaceCell(x,y,honeycomb)
+  x,y=tonumber(x),tonumber(y)
+  if not x or not y or x%1~=0 or y%1~=0 or x<1 or x>5 or y<1 or y>10 then return false,"Invalid hive cell; skipped." end
+  if type(honeycomb)~="table" then return false,"Waiting for current hive data." end
+  local cells=self:Cells(honeycomb)
+  for _,cell in ipairs(cells) do if cell.x==x and cell.y==y then return self:CanReplace(cell,cells) end end
+  return false,"Waiting for an occupied hive cell."
  end
  function p:Replacement(cells)
   local _,normal=self:Counts(cells)
   for _,cell in ipairs(cells) do
-   if not self:Protected(cell.bee) and (normal[cell.bee.Type] or 0)>self:Quota(cell.bee.Type,false) then return cell end
+   if self:CanReplace(cell,cells,normal) then return cell end
   end
  end
  function p:NeedsColor(cells)
@@ -67868,7 +67908,10 @@ do
   if not self:AtHive() then return false end
   local live=gameApi:Cache("Honeycomb")
   local bee=live and live["x"..cell.x] and live["x"..cell.x]["y"..cell.y]
-  if item=="RoyalJelly" and (not bee or self:Protected(bee)) then self:Status("Protected bee: skipped");return false end
+  if item=="RoyalJelly" then
+   local allowed,reason=self:CanReplaceCell(cell.x,cell.y,live)
+   if not allowed then self:Status(reason);return false end
+  end
   if item~="RoyalJelly" and item~="Treat" and bee then self:Status("Hatching requires an empty slot");return false end
   if item=="Treat" and not bee then return false end
   local eggs=gameApi:Cache("Eggs") or {}
@@ -67877,6 +67920,8 @@ do
   if item=="RoyalJelly" then
    if self.spentJelly>=cfg.progression.jellybudget or eggs[item]<=cfg.progression.jellyreserve then self:Status("Royal Jelly limit reached");return false end
    for _,setting in ipairs({"RollToLegendary","RollToMythic","RollToMutation","RollToGifted"}) do gameApi:Event("PlayerSettingsEvent",setting,false) end
+   local allowed,reason=self:CanReplaceCell(cell.x,cell.y,gameApi:Cache("Honeycomb"))
+   if not allowed then self:Status(reason);return false end
    self.spentJelly+=amount
   elseif item=="Treat" then self.spentTreats+=amount end
   local beforeBond=bee and bee.Bond
@@ -68415,7 +68460,8 @@ do
       for _,cell in ipairs(current) do
        if cell.id==job.id then
         if cell.bee.Type==job.kind and self:Gifted(cell.bee)==job.gifted then self.editTarget=nil;self:Status("Target bee reached");return nil end
-        if self:Protected(cell.bee) then self.editTarget=nil;self:Status("Stopped on protected gifted, mythic or event bee");return nil end
+        local allowed,reason=self:CanReplace(cell,current)
+        if not allowed then self.editTarget=nil;self:Status(reason);return nil end
         return cell
        end
       end
@@ -68427,7 +68473,8 @@ do
     for _,cell in ipairs(cells) do if cell.id==job.id then chosen=cell;break end end
     if not chosen then self.editTarget=nil;self:Status("Select an occupied bee to roll");return end
     if chosen.bee.Type==job.kind and self:Gifted(chosen.bee)==job.gifted then self.editTarget=nil;self:Status("Target bee reached");return end
-    if self:Protected(chosen.bee) then self.editTarget=nil;self:Status("Stopped on protected gifted, mythic or event bee");return end
+    local allowed,reason=self:CanReplace(chosen,cells)
+    if not allowed then self.editTarget=nil;self:Status(reason);return end
     self:CellAction(chosen,"RoyalJelly",1);return
    end
    local observed=0;for _ in pairs(self.account.gifted) do observed+=1 end
@@ -72711,8 +72758,21 @@ do
  general.AddSwitch("Keep Frosty and Bubble Bees",nil,"progression","keepblue",{Tooltip="Blue preset keeps four ungifted Frostys and four ungifted Bubbles unless you set custom counts. Gifted bees always stay protected."})
  local function countsFolder(title,key,selection,sliderkey,gifted)
   local f=tab.AddFolder(title)
-  f.AddDropdown("Bee Types To Keep",p.types,nil,nil,"progression",selection,{Multiple=true})
-  f.AddSlider("Number To Keep Of EACH Selected Type",nil,0,50,"progression",sliderkey,{Left=true})
+  f.AddDropdown("Bee Types To Keep",p.types,nil,function(selected,previous)
+   if not configStore.ready then return end
+   previous=type(previous)=="table" and previous or {}
+   for _,kind in ipairs(p.types) do
+    if selected[kind]==true and previous[kind]~=true then
+     cfg.progression[key][kind]=math.clamp(math.floor(tonumber(cfg.progression[sliderkey]) or 0),0,50)
+    elseif previous[kind]==true and selected[kind]~=true then cfg.progression[key][kind]=0 end
+   end
+   saveConfig()
+  end,"progression",selection,{Multiple=true})
+  f.AddSlider("Number To Keep Of EACH Selected Type",function(value)
+   if not configStore.ready then return end
+   p:ApplySelectedCounts(key,cfg.progression[selection],value)
+   saveConfig()
+  end,0,50,"progression",sliderkey,{Left=true})
   f.AddButton("Apply Count To Selected Bees",function()
    local count=p:ApplySelectedCounts(key,cfg.progression[selection],cfg.progression[sliderkey])
    saveConfig();ui.Notify("Progression",count>0 and ("Saved keep counts for "..count.." bee types") or "Select at least one bee type")
@@ -72721,8 +72781,8 @@ do
    local rows={};for _,kind in ipairs(p.types) do if cfg.progression[key][kind]~=nil then table.insert(rows,kind..": "..cfg.progression[key][kind]) end end
    ui.Notify(title,#rows>0 and table.concat(rows,", ") or "Using default keep counts")
   end)
-  f.AddLabel("Select multiple types, set a count, then Apply.")
-  f.AddLabel("Other saved bee counts stay unchanged.")
+  f.AddLabel("Selections and count changes apply immediately. Keep counts are minimums.")
+  f.AddLabel("Unchecking a type sets its keep count to 0. Other saved counts stay unchanged.")
   f.AddLabel("0 allows replacement only when the bee is ungifted.")
   f.AddLabel("Gifted quotas are goals; existing gifted bees stay protected.")
  end
