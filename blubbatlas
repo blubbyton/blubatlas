@@ -1484,8 +1484,28 @@ function configStore:SaveProgression(record, force)
 end
 function configStore:ApplyProgression(record)
  assert(self:ValidProgression(record), "Invalid account progression settings")
+ local values = self:Clone(record.progression)
+ if (tonumber(values.keepdefaultsversion) or 0)<1 then
+  for _, group in ipairs({"gifted", "ungifted"}) do
+   local counts, selection = values[group .. "counts"], values[group .. "selection"]
+   local count = values[group .. "count"]
+   local defaultCount = group=="gifted" and 1 or 4
+   if (counts==nil or type(counts)=="table" and next(counts)==nil)
+    and (selection==nil or type(selection)=="table" and next(selection)==nil)
+    and (count==nil or count==defaultCount) then
+    for _, suffix in ipairs({"counts", "selection", "count"}) do
+     values[group .. suffix]=self:Clone(self.defaults.progression[group .. suffix])
+    end
+   end
+  end
+  values.keepdefaultsversion=1
+ end
  cfg.progression = self:Clone(self.defaults.progression)
- mergeTable(cfg.progression, record.progression)
+ mergeTable(cfg.progression, values)
+ -- Keep lists are complete account choices, not partial maps to merge with defaults.
+ for _, key in ipairs({"giftedcounts", "giftedselection", "ungiftedcounts", "ungiftedselection"}) do
+  if type(values[key])=="table" then cfg.progression[key]=self:Clone(values[key]) end
+ end
  for _, key in ipairs(self.progressionToyKeys) do
   local value = record.toys[key]
   if value==nil then value=self.defaults.toys[key] end
@@ -1499,7 +1519,13 @@ function configStore:LoadProgression(legacy, migrate)
   -- Only an account's previous active preset is eligible for one-time migration.
   -- New accounts and newly imported presets cannot silently enable automation.
   if migrate and type(legacy)=="table" then
-   if type(legacy.progression)=="table" then mergeTable(record.progression, legacy.progression) end
+   if type(legacy.progression)=="table" then
+    mergeTable(record.progression, legacy.progression)
+    for _, key in ipairs({"giftedcounts", "giftedselection", "ungiftedcounts", "ungiftedselection"}) do
+     if type(legacy.progression[key])=="table" then record.progression[key]=self:Clone(legacy.progression[key]) end
+    end
+    record.progression.keepdefaultsversion=legacy.progression.keepdefaultsversion
+   end
    if type(legacy.toys)=="table" then
     for _, key in ipairs(self.progressionToyKeys) do
      if legacy.toys[key]~=nil then record.toys[key]=self:Clone(legacy.toys[key]) end
@@ -67637,6 +67663,19 @@ do
  p.mythics={Buoyant=true,Fuzzy=true,Precise=true,Spicy=true,Tadpole=true,Vector=true}
  p.events={Bear=true,Cobalt=true,Crimson=true,Digital=true,Festive=true,Gummy=true,Photon=true,Puppy=true,Tabby=true,Vicious=true,Windy=true}
  p.colors={Bumble="Blue",Cool="Blue",Bubble="Blue",Bucko="Blue",Frosty="Blue",Diamond="Blue",Ninja="Blue",Buoyant="Blue",Tadpole="Blue",Cobalt="Blue",Vicious="Blue",Rad="Red",Rascal="Red",Fire="Red",Rage="Red",Riley="Red",Demon="Red",Shy="Red",Precise="Red",Spicy="Red",Crimson="Red",Festive="Red"}
+ function p:KeepDefaults()
+  local defaults={giftedcounts={},ungiftedcounts={Bucko=0,Bumble=0},giftedselection={},ungiftedselection={},giftedcount=1,ungiftedcount=4,keepdefaultsversion=1}
+  for _, kind in ipairs(self.types) do
+   defaults.giftedselection[kind]=true
+   defaults.giftedcounts[kind]=1
+   if self.colors[kind]=="Blue" and kind~="Bucko" and kind~="Bumble" then
+    defaults.ungiftedselection[kind]=true
+    defaults.ungiftedcounts[kind]=4
+   end
+  end
+  return defaults
+ end
+ for key, value in pairs(p:KeepDefaults()) do cfg.progression[key]=value end
  function p:ApplySelectedCounts(key,selection,value)
   local count=0
   for kind,selected in pairs(selection or {}) do
@@ -72643,6 +72682,7 @@ do
  p.giftedLabel=general.AddLabel("Gifted types observed: waiting for hive")
  general.AddSwitch("Auto Progress Towards SSA",nil,"progression","ssa",{Tooltip="Rolls surplus ungifted bees one jelly at a time. Never replaces gifted, mythic or event bees. Royal Jelly alone cannot produce all 40 gifted types."})
  general.AddLabel("All gifted, mythic and event bees are protected.")
+ general.AddLabel("Default keep counts: one of every gifted type; four of each ungifted blue type except Bucko and Bumble.")
  general.AddSwitch("Auto Preferred Hive Color",nil,"progression","prefercolor")
  general.AddDropdown("Early Game Hive Color",{"Blue","Red","White"},nil,nil,"progression","color")
  general.AddSwitch("Keep Frosty and Bubble Bees",nil,"progression","keepblue",{Tooltip="Blue preset keeps four ungifted Frostys and four ungifted Bubbles unless you set custom counts. Gifted bees always stay protected."})
