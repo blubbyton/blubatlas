@@ -1797,17 +1797,43 @@ serializeTable = function(value, depth)
 	return table.concat(lines, "\n")
 end
 
-threads.Add = function(manager, threadId, callback)
-	local thread = task.spawn(callback)
-
-	if thread then
-		manager.list[threadId] = thread
+-- Keep only live work. Register before scheduling: task.spawn can finish inline.
+threads.Start = function(manager, threadId, callback, delaySeconds)
+	local previous = manager.list[threadId]
+	if previous and previous ~= coroutine.running() then manager:Cancel(threadId) end
+	local worker = coroutine.create(function()
+		local running = coroutine.running()
+		local ok, err = xpcall(callback, function(message) return debug.traceback(tostring(message), 2) end)
+		-- A finishing/replaced worker must never erase its replacement.
+		if manager.list[threadId] == running then manager.list[threadId] = nil end
+		if not ok then error(err, 0) end
+	end)
+	manager.list[threadId] = worker
+	if delaySeconds ~= nil then
+		task.delay(math.max(0, tonumber(delaySeconds) or 0), worker)
+	else
+		task.spawn(worker)
 	end
+	return worker
+end
+
+threads.Add = function(manager, threadId, callback)
+	return manager:Start(threadId, callback)
+end
+
+threads.Delay = function(manager, threadId, delaySeconds, callback)
+	return manager:Start(threadId, callback, delaySeconds)
 end
 
 threads.Get = function(manager, threadId)
-	return manager.list[threadId]
+	local worker = manager.list[threadId]
+	if worker and coroutine.status(worker) == "dead" then
+		manager.list[threadId] = nil
+		return nil
+	end
+	return worker
 end
+
 
 threads.Cancel = function(manager, threadId)
  local thread = manager.list[threadId]
@@ -5473,15 +5499,19 @@ do
 		end
 	end
 
-	getFieldAt = function(point)
-		local raycastParams = RaycastParams.new()
-		raycastParams.FilterDescendantsInstances = { workspace.FlowerZones }
-		raycastParams.FilterType = Enum.RaycastFilterType.Include
-		local hit = workspace:Raycast(point - Vector3.new(0, 35, 0), Vector3.new(0, 50, 0), raycastParams)
-		if not hit or hit.Instance.Parent.Name ~= "FlowerZones" then
-			return
+	do
+		local zones, params
+		getFieldAt = function(point)
+			-- Reuse the filter; target selection calls this for every candidate token.
+			if zones ~= workspace.FlowerZones then
+				zones = workspace.FlowerZones
+				params = RaycastParams.new()
+				params.FilterDescendantsInstances = { zones }
+				params.FilterType = Enum.RaycastFilterType.Include
+			end
+			local hit = workspace:Raycast(point - Vector3.new(0, 35, 0), Vector3.new(0, 50, 0), params)
+			if hit and hit.Instance.Parent == zones then return hit.Instance end
 		end
-		return hit.Instance
 	end
 
 	isPathClear = function(target, avoid, v71, v72, v73)
@@ -5537,113 +5567,38 @@ do
 		end
 	end
 
-	randomFieldPosition = function(constraints, widen, v71)
-		local x = vector.X
-		local z = vector.Z
-
-		if not constraints.avoid and not constraints.range then
-			local y = position.Y
-			local z2 = position.Z
-			return Vector3.new(position.X + math.random(-x / 2, x / 2), y, z2 + math.random(-z / 2, z / 2))
+	randomFieldPosition = function(constraints, widen, relaxed)
+		local x, z = vector.X, vector.Z
+		if widen then x += 20; z += 20 end
+		local halfX, halfZ = x / 2, z / 2
+		local function sample()
+			return Vector3.new(position.X + (math.random() * 2 - 1) * halfX, position.Y,
+				position.Z + (math.random() * 2 - 1) * halfZ)
 		end
-
-		if widen then
-			x += 20
-			z += 20
-		end
-
-		local attempts = 0
-		local vector3, vector4, vector5
-
-		while true do
-			if not (attempts < 100) then
-				if not constraints.avoid or not constraints.range then
-					if v71 then
-						local attempts2 = 0
-
-						while true do
-							if not (attempts2 < 100) then
-								task.wait(0.1)
-								return
-							else
-								local y = position.Y
-								local z2 = position.Z
-								vector3 = Vector3.new(position.X + math.random(-x / 2, x / 2), y, z2 + math.random(-z / 2, z / 2))
-								attempts2 += 1
-								if not isPathClear(vector3, constraints.avoid, true, true) then
-									break
-								end
-							end
-						end
-
-						return vector3
-					end
-				else
-					local attempts2 = 0
-
-					while true do
-						if not (attempts2 < 100) then
-							task.wait(0.1)
-							return
-						else
-							local y = position.Y
-							local z2 = position.Z
-							vector4 = Vector3.new(position.X + math.random(-x / 2, x / 2), y, z2 + math.random(-z / 2, z / 2))
-							attempts2 += 1
-							if not isPathClear(vector4, constraints.avoid, true, constraints.rbc) then
-								break
-							end
-						end
-					end
-
-					return vector4
-				end
-
-				task.wait(0.1)
-				return
-			else
-				local y = position.Y
-				local z2 = position.Z
-				vector5 = Vector3.new(position.X + math.random(-x / 2, x / 2), y, z2 + math.random(-z / 2, z / 2))
-				attempts += 1
-
-				if not constraints.avoid then
-					if not constraints.avoid and (constraints.origin - vector5).magnitude < constraints.range then
-						return vector5
-					end
-					continue
-				end
-
-				if not constraints.range then
-					if not isPathClear(vector5, constraints.avoid, true, constraints.rbc) then
-						return vector5
-					end
-
-					if not constraints.avoid and (constraints.origin - vector5).magnitude < constraints.range then
-						return vector5
-					end
-					continue
-				end
-
-				if not ((constraints.origin - vector5).magnitude < constraints.range) then
-					if not constraints.avoid and (constraints.origin - vector5).magnitude < constraints.range then
-						return vector5
-					end
-					continue
-				end
-
-				if not isPathClear(vector5, constraints.avoid, true, constraints.rbc) then
-					return vector5
-				end
-
-				if not constraints.avoid and (constraints.origin - vector5).magnitude < constraints.range then
-					break
-				end
+		if not constraints.avoid and not constraints.range then return sample() end
+		-- A blocked field must not spend hundreds of tests (or sleep) on every turn.
+		local deadline = os.clock() + 0.0015
+		for attempt = 1, 32 do
+			local candidate = sample()
+			local enforceRange = constraints.range and constraints.origin
+				and (attempt <= 16 or not constraints.avoid)
+			if enforceRange and attempt <= 16 then
+				-- Sample the requested area directly instead of hoping to hit a tiny circle.
+				local angle, radius = math.random() * math.pi * 2, math.sqrt(math.random()) * math.max(0, constraints.range)
+				candidate = Vector3.new(
+					math.clamp(constraints.origin.X + math.cos(angle) * radius, position.X - halfX, position.X + halfX),
+					position.Y,
+					math.clamp(constraints.origin.Z + math.sin(angle) * radius, position.Z - halfZ, position.Z + halfZ))
 			end
+			if (not enforceRange or (candidate - constraints.origin).Magnitude < constraints.range)
+				and (not constraints.avoid or not isPathClear(candidate, constraints.avoid, true, relaxed and true or constraints.rbc)) then
+				return candidate
+			end
+			if os.clock() >= deadline then return nil end
 		end
-
-		return vector5
+		return nil
 	end
+
 
 	updateAvailableFields = function(forceUpdate)
 		local autoquest = cfg.autoquest
@@ -42644,7 +42599,7 @@ do
 						threadCount += 1
 						tracked.cogsaws[sawEntry] = true
 
-						threads.list[threadCount] = task.delay(effectData.EndTime - workspace.ServerTime.Value, function()
+						threads:Delay(threadCount, effectData.EndTime - workspace.ServerTime.Value, function()
 							if tracked then
 								tracked.cogsaws[sawEntry] = nil
 							end
@@ -42663,7 +42618,7 @@ do
 							threadCount += 1
 							tracked.bubbles[effectData.ID] = bubbleEntry
 
-							threads.list[threadCount] = task.delay(effectData.Dur, function()
+							threads:Delay(threadCount, effectData.Dur, function()
 								if tracked then
 									tracked.bubbles[effectData.ID] = nil
 								end
@@ -42676,7 +42631,7 @@ do
 								threadCount += 1
 								tracked.showers[showerEntry] = true
 
-								threads.list[threadCount] = task.delay(2, function()
+								threads:Delay(threadCount, 2, function()
 									if tracked then
 										tracked.showers[showerEntry] = nil
 									end
@@ -42698,7 +42653,7 @@ do
 									tracked.flames[effectData.P] = flameData
 									threadCount += 1
 
-									threads.list[threadCount] = task.delay(flameData.T, function()
+									threads:Delay(threadCount, flameData.T, function()
 										if tracked and tracked.flames[effectData.P] == flameData and os.clock() >= flameData.ExpiresAt then
 											tracked.flames[effectData.P] = nil
 										end
@@ -42722,7 +42677,7 @@ do
 									flameEntry.Born = os.clock()
 									flameEntry.ExpiresAt = os.clock() + flameEntry.T
 
-									threads.list[threadCount] = task.delay(flameEntry.T, function()
+									threads:Delay(threadCount, flameEntry.T, function()
 										if tracked and tracked.flames[effectData.P] == flameEntry and os.clock() >= flameEntry.ExpiresAt then
 											tracked.flames[effectData.P] = nil
 										end
@@ -42733,7 +42688,7 @@ do
 								threadCount += 1
 								tracked.meteors[meteorEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.FallDuration, function()
+								threads:Delay(threadCount, effectData.FallDuration, function()
 									if tracked then
 										tracked.meteors[meteorEntry] = nil
 									end
@@ -42749,7 +42704,7 @@ do
 								threadCount += 1
 								tracked.petals[petalEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.Duration, function()
+								threads:Delay(threadCount, effectData.Duration, function()
 									if tracked then
 										tracked.petals[petalEntry] = nil
 									end
@@ -42765,7 +42720,7 @@ do
 							threadCount += 1
 							tracked.crabcoconuts[trackedEntry] = os.time()
 
-							threads.list[threadCount] = task.delay(2.6, function()
+							threads:Delay(threadCount, 2.6, function()
 								if tracked then
 									tracked.crabcoconuts[trackedEntry] = nil
 								end
@@ -42776,7 +42731,7 @@ do
 								threadCount += 1
 								tracked.coconuts[coconutEntry] = true
 
-								threads.list[threadCount] = task.delay(effectData.Dur, function()
+								threads:Delay(threadCount, effectData.Dur, function()
 									if tracked then
 										tracked.coconuts[coconutEntry] = nil
 									end
@@ -42787,7 +42742,7 @@ do
 							threadCount += 1
 							tracked.combococonuts[comboCoconutEntry] = true
 
-							threads.list[threadCount] = task.delay(effectData.Dur, function()
+							threads:Delay(threadCount, effectData.Dur, function()
 								if tracked then
 									tracked.combococonuts[comboCoconutEntry] = nil
 								end
@@ -42810,7 +42765,7 @@ do
 				tracked.precisegroup[effectData.ID] = effectData.FEID
 				threadCount += 1
 
-				threads.list[threadCount] = task.delay(2.5, function()
+				threads:Delay(threadCount, 2.5, function()
 					if tracked then
 						tracked.precise2[effectData.ID] = nil
 						tracked.precisegroup[effectData.ID] = nil
@@ -42860,7 +42815,7 @@ do
 					threadCount += 1
 					tracked.tokens[tokenEntry] = true
 
-					threads.list[threadCount] = task.delay(tokenData.Dur, function()
+					threads:Delay(threadCount, tokenData.Dur, function()
 						if tracked then
 							tracked.tokens[tokenEntry] = nil
 						end
@@ -42870,7 +42825,7 @@ do
 					threadCount += 1
 					tracked.tokenlink[tokenEntry] = true
 
-					threads.list[threadCount] = task.delay(tokenData.Dur, function()
+					threads:Delay(threadCount, tokenData.Dur, function()
 						if tracked then
 							tracked.tokenlink[tokenEntry] = nil
 						end
@@ -42897,7 +42852,7 @@ do
 			tracked[listName][tokenData.ID] = tokenEntry
 			threadCount += 1
 
-			threads.list[threadCount] = task.delay(tokenData.EndTime - workspace.ServerTime.Value, function()
+			threads:Delay(threadCount, tokenData.EndTime - workspace.ServerTime.Value, function()
 				if tracked then
 					tracked[listName][tokenData.ID] = nil
 				end
@@ -53164,39 +53119,90 @@ local qolIcons = {
 		self.movementPanel.Text="MOVING TO: "..label.."\nBear morph: "..(buffs and buffs.Bear and "active" or "inactive")
 	end
 
-	function combat:ApplyTheme()
-		local hue=(cfg.rbc.uihue or 215)/360
-		if cfg.rbc.rainbowui then hue=(os.clock()*(cfg.rbc.rainbowspeed or 10)/360)%1 end
-		local brightness=math.clamp((cfg.rbc.uibrightness or 100)/100,0.1,1)
-		_G.uicolor=Color3.fromHSV(hue,0.66,0.48*brightness)
-		self.themeOriginal=self.themeOriginal or setmetatable({}, {__mode="k"})
-		local borderColor=Color3.fromHSV((cfg.rbc.outlinehue or 190)/360,1,math.clamp((cfg.rbc.outlinebrightness or 100)/100,0,1))
-		if not self.themeScan or os.clock()-self.themeScan>1 then
-			self.themeScan=os.clock()
-			self.themeObjects=_G.atlas and _G.atlas:GetDescendants() or {}
+	function combat:AddThemeObject(object)
+		if not object:IsA("GuiObject") or self.themeSlots[object] then return end
+		table.insert(self.themeObjects, object)
+		self.themeSlots[object] = #self.themeObjects
+	end
+
+	function combat:RemoveThemeObject(object)
+		local slot = self.themeSlots[object]
+		if not slot then return end
+		local last = self.themeObjects[#self.themeObjects]
+		self.themeObjects[slot] = last
+		self.themeObjects[#self.themeObjects] = nil
+		self.themeSlots[object] = nil
+		if last ~= object then self.themeSlots[last] = slot end
+		self.themeOriginal[object], self.themeStyles[object] = nil, nil
+		-- Visit the item swapped into an already-processed slot on the next pass.
+		self.themeNext = 0
+	end
+
+	function combat:ApplyTheme(incremental)
+		local root, now = _G.atlas, os.clock()
+		if not root then return end
+		if self.themeRoot ~= root then
+			connections:Cancel("atlasthemeadded")
+			connections:Cancel("atlasthemeremoved")
+			self.themeRoot, self.themeObjects, self.themeSlots = root, {}, {}
+			self.themeOriginal = setmetatable({}, {__mode = "k"})
+			self.themeStyles = setmetatable({}, {__mode = "k"})
+			connections:Add("atlasthemeadded", root.DescendantAdded:Connect(function(object) self:AddThemeObject(object); self.themeNext = 0 end))
+			connections:Add("atlasthemeremoved", root.DescendantRemoving:Connect(function(object) self:RemoveThemeObject(object) end))
+			-- Discover once; additions/removals maintain the list throughout long sessions.
+			for _, object in ipairs(root:GetDescendants()) do self:AddThemeObject(object) end
+			self.themeCursor, self.themeNext = nil, 0
 		end
-		for _, object in ipairs(self.themeObjects) do
-			if object:IsA("GuiObject") and object.BackgroundTransparency<1 and not (object.GetAttribute and object:GetAttribute("AtlasPreserveBeeColors")) then
-				local original=self.themeOriginal[object] or object.BackgroundColor3; self.themeOriginal[object]=original
-				local _,_,value=original:ToHSV()
-				object.BackgroundColor3=Color3.fromHSV(hue,0.45,value*brightness)
-				local eligible=object:IsA("Frame") or object:IsA("ScrollingFrame") or object:IsA("TextButton") or object:IsA("TextBox") or object:IsA("ImageButton")
-				local stroke=object:FindFirstChild("AtlasOutline")
-				local glow=object:FindFirstChild("AtlasOutlineGlow")
-				if eligible and cfg.rbc.uioutline then
-					if not stroke then stroke=Instance.new("UIStroke"); stroke.Name="AtlasOutline"; stroke.ApplyStrokeMode=Enum.ApplyStrokeMode.Border; stroke.Parent=object end
-					stroke.Color=borderColor; stroke.Thickness=cfg.rbc.outlinethickness or 2; stroke.Enabled=true
-					if cfg.rbc.outlineneon then
-						if not glow then glow=Instance.new("UIStroke"); glow.Name="AtlasOutlineGlow"; glow.ApplyStrokeMode=Enum.ApplyStrokeMode.Border; glow.Parent=object end
-						glow.Color=borderColor; glow.Thickness=(cfg.rbc.outlinethickness or 2)+4; glow.Transparency=0.75; glow.Enabled=true
-					elseif glow then glow.Enabled=false end
-				else
-					if stroke then stroke.Enabled=false end
-					if glow then glow.Enabled=false end
+		if not incremental then self.themeCursor, self.themeNext = nil, 0 end
+		if not self.themeCursor then
+			if now < (self.themeNext or 0) then return end
+			local hue = (cfg.rbc.uihue or 215) / 360
+			if cfg.rbc.rainbowui then hue = (now * (cfg.rbc.rainbowspeed or 10) / 360) % 1 end
+			local brightness = math.clamp((cfg.rbc.uibrightness or 100) / 100, 0.1, 1)
+			_G.uicolor = Color3.fromHSV(hue, 0.66, 0.48 * brightness)
+			self.themeHue, self.themeBrightness = hue, brightness
+			self.themeBorder = Color3.fromHSV((cfg.rbc.outlinehue or 190) / 360, 1, math.clamp((cfg.rbc.outlinebrightness or 100) / 100, 0, 1))
+			self.themeStyle = table.concat({tostring(cfg.rbc.uioutline), tostring(cfg.rbc.outlineneon),
+				tostring(cfg.rbc.outlinethickness), tostring(cfg.rbc.outlinehue), tostring(cfg.rbc.outlinebrightness)}, ":")
+			self.themeCursor = 1
+		end
+		local deadline, processed = os.clock() + 0.0008, 0
+		while self.themeCursor <= #self.themeObjects do
+			local object = self.themeObjects[self.themeCursor]
+			self.themeCursor += 1
+			processed += 1
+			if object.Parent and object.BackgroundTransparency < 1 and not object:GetAttribute("AtlasPreserveBeeColors") then
+				local original = self.themeOriginal[object] or object.BackgroundColor3
+				self.themeOriginal[object] = original
+				local _, _, value = original:ToHSV()
+				local color = Color3.fromHSV(self.themeHue, 0.45, value * self.themeBrightness)
+				if object.BackgroundColor3 ~= color then object.BackgroundColor3 = color end
+				-- Outline properties only change when the user changes their style.
+				if self.themeStyles[object] ~= self.themeStyle then
+					local eligible = object:IsA("Frame") or object:IsA("ScrollingFrame") or object:IsA("TextButton") or object:IsA("TextBox") or object:IsA("ImageButton")
+					local stroke, glow = object:FindFirstChild("AtlasOutline"), object:FindFirstChild("AtlasOutlineGlow")
+					if eligible and cfg.rbc.uioutline then
+						if not stroke then stroke = Instance.new("UIStroke"); stroke.Name = "AtlasOutline"; stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; stroke.Parent = object end
+						stroke.Color, stroke.Thickness, stroke.Enabled = self.themeBorder, cfg.rbc.outlinethickness or 2, true
+						if cfg.rbc.outlineneon then
+							if not glow then glow = Instance.new("UIStroke"); glow.Name = "AtlasOutlineGlow"; glow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; glow.Parent = object end
+							glow.Color, glow.Thickness, glow.Transparency, glow.Enabled = self.themeBorder, (cfg.rbc.outlinethickness or 2) + 4, 0.75, true
+						elseif glow then glow.Enabled = false end
+					else
+						if stroke then stroke.Enabled = false end
+						if glow then glow.Enabled = false end
+					end
+					self.themeStyles[object] = self.themeStyle
 				end
 			end
+			if processed >= 128 or os.clock() >= deadline then break end
+		end
+		if self.themeCursor > #self.themeObjects then
+			self.themeCursor = nil
+			self.themeNext = os.clock() + (cfg.rbc.rainbowui and 0.1 or 1)
 		end
 	end
+
 
 	function combat:Flat(value)
 		return Vector3.new(value.X, 0, value.Z)
@@ -53926,9 +53932,9 @@ local qolIcons = {
 		end
 		if cfg and (not combat.themeUpdated or os.clock() - combat.themeUpdated > (cfg.rbc.rainbowui and 0.1 or 1)) then
 			combat.themeUpdated = os.clock()
-			combat:ApplyTheme()
 			combat:UpdatePanels()
 		end
+		if cfg then combat:ApplyTheme(true) end
 		if not cfg or not cfg.rbc.enabled or not gameGui.RBChallenge.Visible or gameGui.RBChallenge.Position.X.Scale > 0.9 then
 			if combat.highlight then combat.highlight:Destroy(); combat.highlight=nil end
 			combat.target = nil
