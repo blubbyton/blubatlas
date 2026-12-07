@@ -61765,6 +61765,125 @@ do
 			end,
 		}
 
+		function questData:Invalidate()
+			self.data, self.data2, self.time, self.Current = nil, nil, nil, nil
+			self.sortedData, self.sortedCurrent = nil, nil
+		end
+
+		function questData:RefreshSettings()
+			local now = os.clock()
+			if now < (self.settingsCheckAt or 0) then return end
+			self.settingsCheckAt = now + 0.25
+			local parts = {}
+			for key, value in pairs(cfg.autoquest) do
+				if type(value) == "table" then
+					for selected, enabled in pairs(value) do table.insert(parts, key .. ":" .. tostring(selected) .. "=" .. tostring(enabled)) end
+				else table.insert(parts, key .. "=" .. tostring(value)) end
+			end
+			table.sort(parts)
+			local signature = table.concat(parts, "|")
+			if signature ~= self.settingsSignature then self.settingsSignature = signature; self:Invalidate() end
+		end
+
+		function questData:AddFarmTask(farming, actions, target, task)
+			if task.Zone then
+				if not availableFields[task.Zone] then return false end
+				target.Type2, target.Field = "Field", task.Zone
+			elseif task.Color then target.Type2, target.Color = "Color", task.Color
+			elseif task.Tag and table.find(self.tools, task.Tag) then
+				if not cfg.autoquest.tools then return false end
+				target.Type, target.Tool = "Tool", task.Tag
+				table.insert(actions, target)
+				return true
+			else target.Type2 = "Any" end
+			table.insert(farming, target)
+			return true
+		end
+
+		function questData:TaskKey(task)
+			return table.concat({tostring(task.Title or ""), tostring(task.TaskIndex or ""), tostring(task.Type or ""),
+				tostring(task.Field or ""), tostring(task.Color or ""), tostring(task.Description or "")}, "|")
+		end
+
+		function questData:TaskLess(a, b)
+			if a == b then return false end
+			local keyA, keyB = self:TaskKey(a), self:TaskKey(b)
+			local current = self.Current and self:TaskKey(self.Current)
+			if (keyA == current) ~= (keyB == current) then return keyA == current end
+			local function weight(task)
+				return (task.Type == "Duped" and 10 or task.Type2 == "Field" and 2 or task.Type2 == "Color" and 1 or 0)
+					+ (task.Type == "Goo" and 5 or 0) + (task.Theme == "Xmas" and 3 or 0)
+			end
+			local weightA, weightB = weight(a), weight(b)
+			if weightA ~= weightB then return weightA > weightB end
+			local function amount(task)
+				local text = tostring(task.Description or ""):gsub(",", "")
+				return tonumber(text:match("%d+")) or #text
+			end
+			local amountA, amountB = amount(a), amount(b)
+			if amountA ~= amountB then return amountA < amountB end
+			return keyA < keyB
+		end
+
+		function questData:FieldUsable(name, avoidSnail)
+			if type(name) ~= "string" or not availableFields[name] then return false end
+			if name == "Mountain Top Field" and tracked.mondo then return false end
+			if name == "Coconut Field" and not mobCooldown(monsterSpawners.CoconutCrab) then return false end
+			if avoidSnail and name == "Stump Field" and not mobCooldown(monsterSpawners.StumpSnail) then return false end
+			return true
+		end
+
+		function questData:TaskField(task)
+			-- An objective tied to a locked field cannot be fulfilled in another field.
+			if task.Field then return self:FieldUsable(task.Field) and task.Field or nil end
+			if task.Type == "Blooms" then
+				local color = type(task.Color) == "string" and task.Color:gsub(" Bloom", "")
+				for _, name in ipairs(self.petalfields[color] or {}) do if self:FieldUsable(name, true) then return name end end
+				return nil
+			end
+			local choices = {
+				Blue = {"Pine Tree Forest", "Bamboo Field", "Blue Flower Field", "Stump Field"},
+				Red = {"Pepper Patch", "Rose Field", "Strawberry Field", "Mushroom Field"},
+				White = {"Coconut Field", "Spider Field", "Pumpkin Patch", "Dandelion Field", "Sunflower Field"},
+			}
+			if task.Color then
+				local setting = ({Blue = "bestbluefield", Red = "bestredfield", White = "bestwhitefield"})[task.Color]
+				local preferred = setting and cfg.autoquest[setting]
+				if self:FieldUsable(preferred, true) then return preferred end
+				for _, name in ipairs(choices[task.Color] or {}) do if self:FieldUsable(name, true) then return name end end
+				return nil
+			end
+			if self:FieldUsable(currentFieldName, true) then return currentFieldName end
+			if self:FieldUsable(cfg.autofarm.field1, true) then return cfg.autofarm.field1 end
+			local fields = {}; for name in pairs(availableFields) do table.insert(fields, name) end; table.sort(fields)
+			for _, name in ipairs(fields) do if self:FieldUsable(name, true) then return name end end
+		end
+
+		function questData:SelectFarmTask(data, options)
+			local current = self.Current and self:TaskKey(self.Current)
+			if self.sortedData ~= data or self.sortedCurrent ~= current then
+				table.sort(data, function(a, b) return self:TaskLess(a, b) end)
+				self.sortedData, self.sortedCurrent = data, current
+			end
+			for _, task in ipairs(data) do
+				local field = self:TaskField(task)
+				if field then
+					self.Current = task
+					options.questfield = field
+					if task.Type == "Blooms" then options.petals, options.blooms = true, true; watchBlooms(true)
+					elseif task.Type == "Duped" then options.dupedtokensquest = true
+					elseif task.Type == "Goo" and cfg.autoquest.goomethod == "Gumdrops" then options.gooquest = true end
+					local objective = task.Type == "Goo" and "goo" or task.Type == "Blooms" and "petals"
+						or task.Type == "Duped" and "duped tokens" or "pollen"
+					self:Status("Auto Quest: Collecting", objective, "in", field, "(" .. tostring(task.Title or "Quest") .. ")")
+					setField(field)
+					return true
+				end
+			end
+			self.Current = nil
+			return false
+		end
+
 		local function v132(label)
 			local v134 = 0
 			local dialog = gameGui.Dialog
@@ -61828,12 +61947,14 @@ do
 		end
 
 		v129 = function(options)
+			questData:RefreshSettings()
 			local popStarAura = cfg.autofarm.autopopstar and (buffs["Pop Star Aura"] or buffs["Tidal Surge"]) or cfg.autofarm.autoscorchingstar and buffs["Scorching Star Aura"] or cfg.autofarm.autogummystar and buffs["Gummy Star Aura"]
 
 			if not popStarAura and cfg.autoquest.claim2 then
-				for k in pairs(cfg.autoquest.claim2) do
+				for k, selected in pairs(cfg.autoquest.claim2) do
+					if selected ~= true then continue end
 					if k ~= "Bee Bear" then
-						if k == "Brown Bear" or k == "Black Bear" or k == "Mother Bear" or not ((k ~= "Spirit Bear" or state.bees ~= 35) and (k ~= "Onett" or not (state.bees >= 30)) and not ((k == "Polar Bear" or k == "Honey Bee") and state.bees >= 15 or not ((k ~= "Dapper Bear" or not (not not (state.bees >= 10) and state.dapper)) and (k ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (k ~= "Bucko Bee" or not state.bluehq) and (k ~= "Science Bear" or not (state.bees >= 10)) and (k ~= "Panda Bear" or not (state.bees >= 5))))) then
+						if k == "Brown Bear" or k == "Black Bear" or k == "Mother Bear" or not ((k ~= "Spirit Bear" or state.bees < 35) and (k ~= "Onett" or not (state.bees >= 30)) and not ((k == "Polar Bear" or k == "Honey Bee") and state.bees >= 15 or not ((k ~= "Dapper Bear" or not (not not (state.bees >= 10) and state.dapper)) and (k ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (k ~= "Bucko Bee" or not state.bluehq) and (k ~= "Science Bear" or not (state.bees >= 10)) and (k ~= "Panda Bear" or not (state.bees >= 5))))) then
 							v132(k)
 						end
 					else
@@ -61869,7 +61990,7 @@ do
 				if ok14 then
 					local v134 = gameApi:Cache()
 
-					for _, v135 in ipairs(v134.Quests.Active) do
+					for _, v135 in ipairs(type(v134) == "table" and type(v134.Quests) == "table" and v134.Quests.Active or {}) do
 						local v136 = secureCall(gameApi.Quests.Get, nil, v135.Name)
 
 						if not (not v136 or not (not v136.Hidden and not ((not autoquest.xmas or v136.Theme ~= "Xmas") and v136.Theme == "Xmas"))) then
@@ -61880,9 +62001,9 @@ do
 
 								if not (not v137 or type(v137) ~= "table") then
 									for k, v138 in pairs(v137) do
-										if v138[1] < 1 then
+										if type(v138) == "table" and type(v138[1]) == "number" and v138[1] < 1 and type(v136.Tasks[k]) == "table" then
 											local v139 = v136.Tasks[k]
-											local v140 = {}
+											local v140 = {TaskIndex = k}
 
 											if not (v139.Type ~= "Collect Pollen" or not autoquest.pollen) then
 												v140.Type = "Farm"
@@ -61900,7 +62021,7 @@ do
 												v140.Type = "Match"
 											elseif not (not string.find(v139.Type, "Puffshrooms") or not autoquest.puffshrooms) then
 												v140.Type = "Puffshrooms"
-											elseif not (v139.Type ~= "Donate To Wind Shrine" or not autoquest.windshrine or state.bees ~= 35) then
+											elseif not (v139.Type ~= "Donate To Wind Shrine" or not autoquest.windshrine or state.bees < 35) then
 												v140.Type = "Donate"
 											elseif not (v139.Type ~= "Use Toy" or not autoquest.toys or not string.find(v139.Toy, "Field Booster") and not string.find(v139.Toy, "Portal")) then
 												v140.Type = "Toy"
@@ -61923,9 +62044,11 @@ do
 											if v140.Type then
 												local description = v139.Description
 
-												if type(description) ~= "string" then
-													description = secureCall(description, v134)
+												if type(description) == "function" then
+													local ok, text = pcall(secureCall, description, v134)
+													description = ok and text or nil
 												end
+												if type(description) ~= "string" then description = tostring(v139.Type or "Objective") end
 
 												if type(description) == "string" then
 													v140.Theme = v136.Theme
@@ -61936,21 +62059,7 @@ do
 														v140.Type = "Ant"
 														table.insert(data2, v140)
 													elseif v140.Type == "Farm" or v140.Type == "Goo" then
-														if not (not v139.Zone or not availableFields[v139.Zone]) then
-															v140.Type2 = "Field"
-															v140.Field = v139.Zone
-															table.insert(data, v140)
-														elseif not v139.Color then
-															if not (not autoquest.tools or not v139.Tag or not table.find(questData.tools, v139.Tag)) then
-																v140.Type = "Tool"
-																v140.Tool = v139.Tag
-																table.insert(data2, v140)
-															end
-														else
-															v140.Type2 = "Color"
-															v140.Color = v139.Color
-															table.insert(data, v140)
-														end
+														questData:AddFarmTask(data, data2, v140, v139)
 													elseif not (v140.Type ~= "Duped" or not tracked.corruptedfield) then
 														v140.Field = tracked.corruptedfield
 														table.insert(data, v140)
@@ -63186,180 +63295,8 @@ do
 					end
 				end
 
-				table.sort(data, function(v134, v135)
-					if questData.Current then
-						if not (v134.Title ~= questData.Current.Title or v134.Description ~= questData.Current.Description) then
-							return true
-						end
+				questData:SelectFarmTask(data, options)
 
-						if not (v135.Title ~= questData.Current.Title or v135.Description ~= questData.Current.Description) then
-							return false
-						end
-					end
-
-					local v136 = 0
-					local v137 = 0
-
-					if v134.Type == "Duped" then
-						v136 += 10
-					elseif v134.Type2 ~= "Field" then
-						if v134.Type2 == "Color" then
-							v136 += 1
-						end
-					else
-						v136 += 2
-					end
-
-					if v135.Type == "Duped" then
-						v137 += 10
-					elseif v135.Type2 ~= "Field" then
-						if v135.Type2 == "Color" then
-							v137 += 1
-						end
-					else
-						v137 += 2
-					end
-
-					if v134.Type == "Goo" then
-						v136 += 5
-					end
-
-					if v135.Type == "Goo" then
-						v137 += 5
-					end
-
-					if v134.Theme == "Xmas" then
-						v136 += 3
-					end
-
-					if v135.Theme == "Xmas" then
-						v137 += 3
-					end
-
-					if v137 < v136 then
-						return true
-					end
-
-					if v136 ~= v137 then
-						return false
-					end
-					local v138 = string.gsub(v134.Description, ",", "")
-					local v139 = string.gsub(v135.Description, ",", "")
-					return (tonumber(string.match(v138, "%d+")) or string.len(v138)) < (tonumber(string.match(v139, "%d+")) or string.len(v139))
-				end)
-
-				for _, v134 in ipairs(data) do
-					if not (v134.Type == "Farm" or v134.Type == "Goo") then
-						if v134.Type ~= "Duped" or not ((v134.Field ~= "Mountain Top Field" or not tracked.mondo) and (v134.Field ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab))) then
-							if v134.Type ~= "Blooms" then
-
-							end
-
-							if v134.Field then
-								questData:Status("Auto Quest: Collecting petals in", v134.Field, "(" .. v134.Title .. ")")
-								options.petals = true
-								questData.Current = v134
-								setField(v134.Field)
-								return
-							end
-
-							if not v134.Color then
-
-							end
-							local fieldName = nil
-							local ipairs_ = ipairs
-							local v136 = questData.petalfields[string.gsub(v134.Color, " Bloom", "")] or {}
-
-							for _, v137 in ipairs_(v136) do
-								if not (not availableFields[v137] or not ((v137 ~= "Stump Field" or mobCooldown(monsterSpawners.StumpSnail)) and (v137 ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) and (v137 ~= "Mountain Top Field" or not tracked.mondo))) then
-									fieldName = v137
-									break
-								end
-							end
-
-							if not fieldName then
-
-							end
-							local v137 = "(" .. v134.Title .. ")"
-							questData:Status("Auto Quest: Collecting", string.lower(v134.Color) .. " petals in", fieldName, v137)
-							options.petals = true
-							questData.Current = v134
-							setField(fieldName)
-							return
-						end
-
-						questData:Status("Auto Quest: Collecting duped tokens in " .. v134.Field .. " (" .. v134.Title .. ")")
-						options.dupedtokensquest = true
-						setField(v134.Field)
-						return
-					end
-
-					if not (not v134.Field or not ((v134.Field ~= "Mountain Top Field" or not tracked.mondo) and (v134.Field ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)))) then
-						questData:Status("Auto Quest: Collecting", v134.Type == "Goo" and "goo" or "pollen", "in", v134.Field, "(" .. v134.Title .. ")")
-
-						if not (v134.Type ~= "Goo" or autoquest.goomethod ~= "Gumdrops") then
-							options.gooquest = true
-						end
-
-						questData.Current = v134
-						setField(v134.Field)
-						return
-					end
-
-					if v134.Color == "Blue" then
-						if not (autoquest.bestbluefield ~= "Stump Field" or mobCooldown(monsterSpawners.StumpSnail)) then
-							if not availableFields["Pine Tree Forest"] then
-								controls.bestbluefield.Set("Bamboo Field")
-							else
-								controls.bestbluefield.Set("Pine Tree Forest")
-							end
-						end
-
-						questData:Status("Auto Quest: Collecting", v134.Type == "Goo" and "goo" or string.lower(v134.Color) .. " pollen", "in", autoquest.bestbluefield, "(" .. v134.Title .. ")")
-
-						if not (v134.Type ~= "Goo" or autoquest.goomethod ~= "Gumdrops") then
-							options.gooquest = true
-						end
-
-						questData.Current = v134
-						setField(autoquest.bestbluefield)
-						return
-					end
-
-					if v134.Color == "Red" then
-						questData:Status("Auto Quest: Collecting", v134.Type == "Goo" and "goo" or string.lower(v134.Color) .. " pollen", "in", autoquest.bestredfield, "(" .. v134.Title .. ")")
-
-						if not (v134.Type ~= "Goo" or autoquest.goomethod ~= "Gumdrops") then
-							options.gooquest = true
-						end
-
-						questData.Current = v134
-						setField(autoquest.bestredfield)
-						return
-					end
-
-					if v134.Color ~= "White" then
-						if not v134.Field and not (v134.Type ~= "Goo" or autoquest.goomethod ~= "Gumdrops") then
-							options.gooquest = true
-						end
-
-						continue
-					end
-
-					if not (autoquest.bestwhitefield ~= "Coconut Field" or mobCooldown(monsterSpawners.CoconutCrab)) then
-						autoquest.bestwhitefield = "Spider Field"
-					end
-
-					questData:Status("Auto Quest: Collecting", v134.Type == "Goo" and "goo" or string.lower(v134.Color) .. " pollen", "in", autoquest.bestwhitefield, "(" .. v134.Title .. ")")
-
-					if not (v134.Type ~= "Goo" or autoquest.goomethod ~= "Gumdrops") then
-						options.gooquest = true
-					end
-
-					questData.Current = v134
-					setField(autoquest.bestwhitefield)
-					return
-				end
 			end
 		end
 	end
@@ -68363,11 +68300,11 @@ end
 					v129(options)
 				end
 
-				if not (not cfg.beesmas.gummybeacon or not tracked.gummybeacon or not (not cfg.beesmas.gummybeacon3 or not cfg.beesmas.gummybeacon3[tracked.gummybeacon])) then
+				if not options.questfield and not (not cfg.beesmas.gummybeacon or not tracked.gummybeacon or not (not cfg.beesmas.gummybeacon3 or not cfg.beesmas.gummybeacon3[tracked.gummybeacon])) then
 					setField(tracked.gummybeacon)
 				end
 
-				if not options.gooquest then
+				if not options.questfield and not options.gooquest then
 					if autofarm.autoguidingstar then
 						local exitTo = nil
 						local guidingKey = nil
@@ -68421,7 +68358,7 @@ end
 				end
 			end
 
-			if not (not autofarm.farmcombococonuts or not autofarm.combofield) then
+			if not options.questfield and not (not autofarm.farmcombococonuts or not autofarm.combofield) then
 				for k in pairs(tracked.combococonuts) do
 					if (k.Name == true and k.Points or tonumber(string.match(k.GuiAttach.Gui.TextLabel.Text, "%d+")) or 0) > 0 then
 						state.combococonut = os.clock()
@@ -68472,7 +68409,7 @@ end
 			end
 
             local ingredientField = cfg.toys.prog and state.routeBuilder and state.routeBuilder.farmField
-            if ingredientField and availableFields[ingredientField] then setField(ingredientField) end
+            if not options.questfield and ingredientField and availableFields[ingredientField] then setField(ingredientField) end
             reportStatus(1, currentFieldName)
             if not (state.hiveProgression and state.hiveProgression.hiveWork) then goToField() end
 
@@ -69913,7 +69850,7 @@ which bees and get all 3 targets if
 				local mainQuestFolder = quests.AddFolder("Main Quest Toggles")
 				local repeatQuestFolder = quests.AddFolder("Repeatable Quest Toggles")
 				local feedFolder = quests.AddFolder("Feed Settings", true)
-				Quests.AddSwitch("Auto Quest", nil, "autoquest", "enabled")
+				Quests.AddSwitch("Auto Quest", function() questData:Invalidate() end, "autoquest", "enabled")
 
 				local questNpcs = {
 					"Bee Bear",
