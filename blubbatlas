@@ -190,12 +190,8 @@ local cfg = {
 	vars = {
 		antislide = true,
 		playerdensity = 2,
-		walkspeedenabled = false,
-		walkspeed = 45,
 		walkdynamic = false,
-		walkspeed2 = 1.5,
 		movement = "Walk",
-		tweenspeed = 6,
 		jumpshortcuts = false,
 		cannon = false,
 	},
@@ -1396,6 +1392,15 @@ function configStore:Clone(value)
 	local result={};for key,item in pairs(value) do result[key]=self:Clone(item) end
 	return result
 end
+function configStore:NormalizeMovement(value)
+	if type(value.vars) == "table" then
+		-- Legacy presets must not restore removed movement modes or speed overrides.
+		value.vars.movement = "Walk"
+		for _, key in ipairs({"walkspeedenabled", "walkspeed", "walkspeed2", "tweenspeed"}) do value.vars[key] = nil end
+	end
+	return value
+end
+
 function configStore:Read(path)
 	for _,candidate in ipairs({path,path..".bak"}) do
 		local ok,result=pcall(function() return HttpService:JSONDecode(readfile(candidate)) end)
@@ -1404,11 +1409,11 @@ function configStore:Read(path)
 			for key,value in pairs(result) do
 				if type(key)~="string" or (type(cfg[key])=="table" and type(value)~="table") then valid=false;break end
 			end
-			if valid then return result end
+			if valid then return self:NormalizeMovement(result) end
 		end
 	end
 	local memory=_G.AtlasByBlubConfig
-	if memory and memory.path==path then return self:Clone(memory.value) end
+	if memory and memory.path==path then return self:NormalizeMovement(self:Clone(memory.value)) end
 	return nil
 end
 function configStore:Write(path,value)
@@ -1432,7 +1437,7 @@ function configStore:Same(a, b)
  return true
 end
 function configStore:Preset(value)
- local result = self:Clone(value)
+ local result = self:NormalizeMovement(self:Clone(value))
  result.progression = nil
  if type(result.toys) == "table" then
   for _, key in ipairs(self.progressionToyKeys) do result.toys[key] = nil end
@@ -7868,14 +7873,10 @@ do
 			error("return", 0)
 		end
 
-		if cfg.vars.tweenspeed > 40 then
-			cfg.vars.tweenspeed = 40
-		elseif cfg.vars.tweenspeed < 1 then
-			cfg.vars.tweenspeed = 1
-		end
-
 		stopMovement()
-		local maxVelocity = cfg.vars.tweenspeed * 10
+		-- Fixed internal transport speed for feature-specific routes.
+		local maxVelocity = 60
+
 		local travelTime = distanceTo(position2) / maxVelocity
 		local AlignPosition = Instance.new("AlignPosition")
 		AlignPosition.Mode = Enum.PositionAlignmentMode.OneAttachment
@@ -56199,7 +56200,7 @@ end
 				end
 
 				goTo(antChallenge.Platform.Position, "Ant Challenge")
-				task.wait(cfg.vars.tweenspeed > 20 and 6 or cfg.vars.tweenspeed > 10 and 4 or 2)
+				task.wait(2)
 				if antChallenge.Busy.Value then
 					return
 				end
@@ -72430,67 +72431,11 @@ more accurate dodging]],
 				local Settings = config.AddFolder("Settings", true)
 				local cannonSwitch = nil
 				local jumpSwitch = nil
-				local tweenSpeedSlider = nil
-
-				local Movement2 = Movement.AddDropdown("Movement", { "Tween", "Walk" }, nil, function(newMovement, oldMovement)
-					if cannonSwitch then
-						if oldMovement ~= newMovement and threads:Get("Autofarm") then
-							threads:Cancel("Autofarm")
-							stopMovement()
-
-							if not state.stop and not (not cfg.autofarm.enabled or threads:Get("Autofarm")) then
-								threads:Add("Autofarm", autofarmLoop)
-							end
-						end
-
-						local beeGate = workspace.Gates:FindFirstChild("15 Bee Gate")
-
-						if beeGate then
-							beeGate.Frame.CanCollide = false
-						end
-
-						local isWalk = newMovement == "Walk"
-						cannonSwitch.SetVisible(isWalk)
-						jumpSwitch.SetVisible(isWalk)
-						tweenSpeedSlider.SetVisible(not isWalk)
-						Movement.Refresh()
-
-						pcall(function()
-							UserSettings().GameSettings.TouchCameraMovementMode = 1
-						end)
-
-						if newMovement ~= "Tween" then
-							if not (oldMovement ~= "Tween" or newMovement ~= "Walk") then
-								pcall(function()
-									for n, n in ipairs(workspace.Decorations["Diamond Mask Hall"]:GetChildren()) do
-										if n:FindFirstChild("TouchInterest") then
-											n.CanTouch = true
-										end
-									end
-
-									workspace.RetroEvent.RetroChallengePortal.Trigger.CanTouch = true
-									workspace.Decorations["30BeeZone"].Pit.CanTouch = true
-								end)
-							end
-						else
-							pcall(function()
-								for n, n in ipairs(workspace.Decorations["Diamond Mask Hall"]:GetChildren()) do
-									if n:FindFirstChild("TouchInterest") then
-										n.CanTouch = false
-									end
-								end
-
-								workspace.RetroEvent.RetroChallengePortal.Trigger.CanTouch = false
-								workspace.Decorations["30BeeZone"].Pit.CanTouch = false
-							end)
-						end
-					end
-				end, "vars", "movement", { Width = 250 })
-
-				if cfg.vars.movement == "Tween" then
-					cfg.vars.cannon = false
-					cfg.vars.jumpshortcuts = false
-				end
+				-- Walking is the only general travel mode.
+				cfg.vars.movement = "Walk"
+				local beeGate = workspace.Gates:FindFirstChild("15 Bee Gate")
+				if beeGate then beeGate.Frame.CanCollide = false end
+				pcall(function() UserSettings().GameSettings.TouchCameraMovementMode = 1 end)
 
 				cannonSwitch = Movement.AddSwitch("Use Red Cannon", function(n)
 					setCannonPaths(n)
@@ -72501,80 +72446,37 @@ more accurate dodging]],
 				end, "vars", "jumpshortcuts")
 
 				controls["Use Red Cannon"] = cannonSwitch
-				local walkSpeedSlider = nil
-				local multiplierSlider = nil
+do
+	local speed = {}
+	state.dynamicWalkSpeed = speed
+	function speed:Step()
+		if not cfg or not cfg.vars.walkdynamic or state.fasttween or state.tweennoclip then return false end
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if not humanoid or humanoid.Health <= 0 or humanoid.Sit or humanoid.PlatformStand then return false end
+		local ok, modifiers = pcall(function() return gameApi:Cache({"ModifierCaches", "Value"}) end)
+		local natural = ok and type(modifiers) == "table" and modifiers.PlayerMovespeed
+		natural = type(natural) == "table" and natural._
+		if type(natural) ~= "number" or natural ~= natural or natural < 0 or natural == math.huge then return false end
+		-- Match both buffs and slows; never multiply or impose a fixed speed.
+		if humanoid.WalkSpeed ~= natural then humanoid.WalkSpeed = natural end
+		return true
+	end
+	function speed:SetEnabled(enabled)
+		threads:Cancel("walkspeed")
+		if not enabled then return end
+		threads:Add("walkspeed", function()
+			while cfg and cfg.vars.walkdynamic do
+				self:Step()
+				task.wait(0.1)
+			end
+		end)
+	end
+	Movement.AddSwitch("Dynamic Walk Speed", function(enabled) speed:SetEnabled(enabled) end,
+		"vars", "walkdynamic", {Tooltip = "Follow your current in-game movement speed as buffs and slows change."})
+end
 
-				if cfg.vars.walkspeed > 90 then
-					cfg.vars.walkspeed = 90
-				end
-
-				if cfg.vars.tweenspeed > 40 then
-					cfg.vars.tweenspeed = 40
-				end
-
-				Movement.AddSwitch("Enable Walk Speed", function(enabled)
-					if not enabled then
-						threads:Cancel("walkspeed")
-					else
-						threads:Add("walkspeed", function()
-							while task.wait(0.1) do
-								if not cfg.vars.walkdynamic then
-									local walkspeed = cfg.vars.walkspeed
-
-									if getHumanoid().WalkSpeed < walkspeed then
-										local walkspeed2 = cfg.vars.walkspeed
-										getHumanoid().WalkSpeed = walkspeed2
-										continue
-									end
-								end
-
-								if cfg.vars.walkdynamic then
-									local modifiers = gameApi:Cache({ "ModifierCaches", "Value" })
-
-									if not (not modifiers or not modifiers.PlayerMovespeed or not modifiers.PlayerMovespeed._) then
-										local walkSpeed = modifiers.PlayerMovespeed._ * cfg.vars.walkspeed2
-
-										if cfg.vars.walkspeed < walkSpeed then
-											walkSpeed = cfg.vars.walkspeed
-										end
-
-										if getHumanoid().WalkSpeed < walkSpeed then
-											getHumanoid().WalkSpeed = walkSpeed
-										end
-									end
-								end
-							end
-						end)
-					end
-				end, "vars", "walkspeedenabled")
-
-				local dynamicSpeedSwitch = Movement.AddSwitch("Dynamic Walk Speed", function(n)
-					if walkSpeedSlider then
-						walkSpeedSlider.SetTitle(n and "Maximum Walk Speed" or "Walk Speed")
-						multiplierSlider.SetVisible(n)
-						Movement.Refresh()
-					end
-				end, "vars", "walkdynamic")
-
-				walkSpeedSlider = Movement.AddSlider("Walk Speed", nil, 30, 90, "vars", "walkspeed", { Left = true })
-				multiplierSlider = Movement.AddSlider("Walk Speed Multiplier", nil, 1, 2, "vars", "walkspeed2", { Left = true, Decimal = true })
-
-				tweenSpeedSlider = Movement.AddSlider("Tween Speed", function()
-					if threads:Get("Autofarm") then
-						threads:Cancel("Autofarm")
-						stopMovement()
-
-						if not state.stop and cfg.autofarm.enabled and not threads:Get("Autofarm") then
-							threads:Add("Autofarm", autofarmLoop)
-						end
-					end
-				end, 1, 40, "vars", "tweenspeed", { Left = true })
-
-				Movement.AddLabel("Walk speeds above 70 and tween speeds above 12 are risky")
-				Movement.AddLabel("If your character is sliding or stuck on ledges change it")
 				Movement.Toggle(true, true)
-				dynamicSpeedSwitch.Set(cfg.vars.walkdynamic)
-				Movement2.Set(cfg.vars.movement)
 
 				Movement.AddButton("Copy Discord", function()
 					setclipboard("discord.gg/syncrypt")
