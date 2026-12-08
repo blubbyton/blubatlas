@@ -258,6 +258,7 @@ local cfg = {
 	},
 	autoquest = {
 		enabled = false,
+		priorities = {},
 		claim2 = false,
 		bestbluefield = false,
 		bestredfield = false,
@@ -1222,6 +1223,7 @@ httprequest = function(requestOptions, v25)
 end
 
 stopMovement = function()
+	if state and state.walking then state.walking:Cancel() end
 	local humanoid = getHumanoid()
 
 	if humanoid.health ~= 0 then
@@ -1627,6 +1629,7 @@ function configStore:ResetCurrent(expectedConfig)
 end
 
 configStore.customKeys={
+ autoquest={"priorities"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
 	autofarm={"betterlineups","gooundersmiley","lineupbuffs"},
@@ -7719,60 +7722,166 @@ local function findPath(from, to, useCannon, nodes, links)
 	return pathPoints
 end
 
-local function walkTo(target, timeout, range)
-	if getHumanoid().Health == 0 then
-		error("return", 0)
-	end
-
-	if range ~= 0 then
-		if distanceTo(target, true) < (range or 5) then
-			return
-		end
-	end
-
-	getHumanoid():MoveTo(target)
-	local now, finished = os.clock()
-
-	connections:Add("movetofinished", getHumanoid().MoveToFinished:Connect(function()
-		finished = true
-		connections:Cancel("movetofinished")
-	end))
-
-	if timeout == true then
-		timeout = 2 + distanceTo(target, true) / getHumanoid().WalkSpeed
-	end
-
-	while not finished do
-		if not (not (os.clock() - now < (timeout or 5)) or not (getHumanoid().Health > 0)) then
-			if range == 0 then
-				RunService.Heartbeat:Wait()
-				continue
-			elseif (range or 5) < distanceTo(target, true) then
-				RunService.Heartbeat:Wait()
-				continue
-			end
-		end
-
-		break
-	end
-
-	if range == 0 then
-		local elapsed = os.clock() - now
-		local timeLimit = timeout or 5
-
-		if timeLimit <= elapsed then
-			error("return", 0)
-		end
-	elseif not ((range or 5) < distanceTo(target, true)) then
-		if (timeout or 5) <= os.clock() - now then
-			error("return", 0)
-			return
-		end
-	else
-		error("return", 0)
-		return
-	end
+do
+ local walking={generation=0,fieldGeneration=0}
+ state.walking=walking
+ function walking:Parts()
+  local character=localPlayer.Character
+  if not character then return nil,nil end
+  return character:FindFirstChild("HumanoidRootPart"),character:FindFirstChildOfClass("Humanoid")
+ end
+ function walking:Flat(value) return Vector3.new(value.X,0,value.Z) end
+ function walking:Alive(root,humanoid)
+  local currentRoot,currentHumanoid=self:Parts()
+  return root==currentRoot and humanoid==currentHumanoid and root and root.Parent and humanoid and humanoid.Health>0
+ end
+ function walking:ClearField()
+  self.fieldGeneration+=1
+  self.fieldPath=nil;self.fieldPlanning=nil
+  if threads:Get("Walk field recovery")~=coroutine.running() then threads:Cancel("Walk field recovery") end
+ end
+ function walking:Cancel()
+  self.generation+=1;self.active=nil
+  self:ClearField()
+ end
+ function walking:Plan(from,to)
+  local ok,path=pcall(function()
+   local result=getService("PathfindingService"):CreatePath({AgentRadius=2,AgentHeight=5,AgentCanJump=true,WaypointSpacing=5})
+   result:ComputeAsync(from,to)
+   return result
+  end)
+  if not ok or path.Status~=Enum.PathStatus.Success then return nil end
+  local points=path:GetWaypoints()
+  return #points>0 and points or nil
+ end
+ function walking:Near(root,point,radius)
+  local delta=point-root.Position
+  -- Native path points sit below the root; a point above an unscaled ledge is not reached yet.
+  return self:Flat(delta).Magnitude<=radius and delta.Y<=2.5 and delta.Y>=-6
+ end
+ function walking:Jump(humanoid)
+  if not humanoid.Sit and not humanoid.PlatformStand and humanoid.FloorMaterial~=Enum.Material.Air then humanoid.Jump=true end
+ end
+ function walking:Traverse(target,timeout,range)
+  local root,humanoid=self:Parts()
+  if not self:Alive(root,humanoid) or state.stop or state.fasttween then return false end
+  self:ClearField();self.generation+=1
+  local session={generation=self.generation};self.active=session
+  local now=os.clock()
+  local radius=range==0 and math.clamp(humanoid.WalkSpeed*0.08,1.5,4) or range or 5
+  local limit=timeout==true and math.clamp(5+(target-root.Position).Magnitude/math.max(1,humanoid.WalkSpeed)*3,5,90)
+   or math.max(0.1,tonumber(timeout) or 5)
+  local deadline=now+limit
+  local progress,progressAt=root.Position,now
+  local goalDistance,goalProgressAt=math.huge,now
+  local issued,goal,route,index=-math.huge,nil,nil,1
+  local jumps,replans=0,0
+  local function valid()
+   return self.active==session and self.generation==session.generation and not state.stop and not state.fasttween and self:Alive(root,humanoid)
+  end
+  local function finish(result)
+   if self.active==session then self.active=nil end
+   return result
+  end
+  while valid() and os.clock()<deadline do
+   if self:Near(root,target,radius) then return finish(true) end
+   now=os.clock()
+   local nextGoal=target
+   if route then
+    while route[index] and self:Near(root,route[index].Position,3) do
+     if route[index].Action==Enum.PathWaypointAction.Jump then self:Jump(humanoid) end
+     index+=1
+    end
+    if route[index] then
+     nextGoal=route[index].Position
+     if route[index].Action==Enum.PathWaypointAction.Jump and self:Flat(nextGoal-root.Position).Magnitude<=math.clamp(humanoid.WalkSpeed*0.12,3,8) then self:Jump(humanoid) end
+    else route=nil end
+   end
+   local changed=not goal or (goal-nextGoal).Magnitude>0.5
+   local remaining=(nextGoal-root.Position).Magnitude
+   if changed or remaining<goalDistance-0.4 then goalDistance,goalProgressAt=remaining,now end
+   if changed or now-issued>=0.4 then
+    humanoid:MoveTo(nextGoal);goal=nextGoal;issued=now
+   end
+   if (root.Position-progress).Magnitude>0.5 then progress,progressAt=root.Position,now;jumps=0 end
+   local stalled=math.max(now-progressAt,now-goalProgressAt)
+   if stalled>=0.65 and jumps==0 then
+    self:Jump(humanoid);humanoid:MoveTo(nextGoal);issued=now;jumps=1
+    if state.dev then state.dev:Record("Walk recovery","Jumping over a blocked step") end
+   end
+   if stalled>=1.25 and replans<2 then
+    replans+=1
+    local planned=self:Plan(root.Position,target)
+    if not valid() then return finish(false) end
+    if os.clock()>=deadline then return finish(false) end
+    if planned then route=planned;index=1;goal=nil
+    else
+     -- Briefly step around a snag, then resume the original goal.
+     local direction=self:Flat(target-root.Position)
+     if direction.Magnitude>0.1 then
+      local side=Vector3.new(-direction.Z,0,direction.X).Unit*(replans%2==1 and 4 or -4)
+      local point=root.Position+side
+      local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude;params.RespectCanCollide=true
+      params.FilterDescendantsInstances={localPlayer.Character}
+      if not workspace:Raycast(root.Position,side,params)
+       and workspace:Raycast(point+Vector3.new(0,3,0),Vector3.new(0,-12,0),params) then
+       route={{Position=point},{Position=target}};index=1;goal=nil
+      end
+     end
+    end
+    progress,progressAt=root.Position,os.clock();goalProgressAt=progressAt
+    if state.dev then state.dev:Record("Walk recovery",planned and "Following a new walking path" or "Trying an alternate approach") end
+   end
+   RunService.Heartbeat:Wait()
+  end
+  return finish(false)
+ end
+ function walking:RequestFieldPath(target,options,combat)
+  local now=os.clock()
+  if self.active or self.fieldPlanning or now<(self.fieldPlanAt or 0) then return end
+  local root,humanoid=self:Parts()
+  if not self:Alive(root,humanoid) then return end
+  self.fieldPlanAt=now+2.5
+  local field=currentField
+  self.fieldGeneration+=1;local generation=self.fieldGeneration
+  self.fieldPlanning=true
+  threads:Add("Walk field recovery",function()
+   local route=self:Plan(root.Position,target)
+   if generation~=self.fieldGeneration then return end
+   self.fieldPlanning=nil
+   if route and not state.stop and not state.fasttween and not state.stopface and self:Alive(root,humanoid)
+    and currentField==field and getFieldAt(root.Position)==field then
+    self.fieldPath={points=route,index=1,field=field,root=root,humanoid=humanoid,expires=os.clock()+4}
+   end
+  end)
+ end
+ function walking:StepField(options,combat)
+  local route=self.fieldPath
+  if not route then return false end
+  if state.stop or state.fasttween or self.active or currentField~=route.field or os.clock()>route.expires
+   or not self:Alive(route.root,route.humanoid) then self.fieldPath=nil;return false end
+  while route.points[route.index] and self:Near(route.root,route.points[route.index].Position,3) do
+   if route.points[route.index].Action==Enum.PathWaypointAction.Jump then self:Jump(route.humanoid) end
+   route.index+=1
+  end
+  local waypoint=route.points[route.index]
+  if not waypoint then self.fieldPath=nil;return false end
+  -- Check clearance at character height, not along a ray ending inside the ground.
+  local point=Vector3.new(waypoint.Position.X,route.root.Position.Y,waypoint.Position.Z)
+  local mobs=options.rbc and combat:Mobs(currentField,route.root.Position) or {}
+  if not combat:Safe(point,route.root.Position,currentField,mobs,nil,options) then self.fieldPath=nil;return false end
+  if waypoint.Action==Enum.PathWaypointAction.Jump and self:Flat(point-route.root.Position).Magnitude<=math.clamp(route.humanoid.WalkSpeed*0.12,3,8) then self:Jump(route.humanoid) end
+  route.humanoid:MoveTo(point)
+  combat.motionUntil=os.clock()+0.2
+  combat:SetIntent("Recovering walking route",point,options)
+  return true
+ end
 end
+
+local function walkTo(target,timeout,range)
+ if not state.walking:Traverse(target,timeout,range) then error("return",0) end
+end
+
 
 local useToyAt
 
@@ -7920,106 +8029,36 @@ do
 		end
 	end
 
-	local function travelTo(to, stepLabel)
-		if getHumanoid().Health == 0 then
-			error("return", 0)
-		end
-
+	local function travelTo(to,stepLabel)
+		if getHumanoid().Health<=0 then error("return",0) end
 		waitForLanding()
-		state.break1 = nil
-		local cannon = cfg.vars.cannon
-		local path = findPath(getRootPart().Position, to, cannon)
-
-		if not path and distanceTo(localPlayer.SpawnPos.Value.Position, true) > 9 then
-			logger.warn("No path found", stepLabel and "(" .. stepLabel .. ")" or nil)
-			getHumanoid().Health = 0
-			localPlayer.CharacterAdded:Wait()
-			task.wait(1)
-			error("return", 0)
-		elseif not path then
-			logger.warn("No path found", stepLabel and "(" .. stepLabel .. ")" or nil)
-			task.wait(1)
-			error("return", 0)
+		state.break1=nil
+		local path=findPath(getRootPart().Position,to,cfg.vars.cannon)
+		if not path then
+			-- A missing graph link is not a reason to reset the character.
+			if state.walking:Traverse(to,true,5) then return end
+			logger.warn("Walking route blocked",stepLabel or "destination")
+			error("return",0)
 		end
-
-		for _, waypoint in ipairs(path) do
-			if not (not state.break1 and getHumanoid().Health ~= 0) then
-				break
-			end
-
-			if not (waypoint.Label == "" or waypoint.Label == "Jump" or waypoint.Label == "Jump1") then
+		for _,waypoint in ipairs(path) do
+			if state.stop or state.break1 or getHumanoid().Health<=0 then error("return",0) end
+			if waypoint.Label~="" and waypoint.Label~="Jump" and waypoint.Label~="Jump1" then
 				handlers[waypoint.Label](waypoint.Position)
-				continue
-			end
-			local position2 = getRootPart().Position
-			local stuckTime = 0
-
-			if not (waypoint.Label ~= "Jump1" or not (getHumanoid().WalkSpeed > 55)) then
-				task.wait(0.1)
-			end
-
-			if waypoint.Label == "Jump" or waypoint.Label == "Jump1" then
-				local now = os.clock()
-
-				while distanceTo(waypoint.Position, true) > 4 do
-					if getHumanoid().Jump then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif getHumanoid():GetState() == Enum.HumanoidStateType.Freefall then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif getHumanoid():GetState() == Enum.HumanoidStateType.Landed then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-						break
-					elseif localPlayer.Character:FindFirstChild("Glider") then
-						if os.clock() - now < 4 then
-							RunService.Heartbeat:Wait()
-							continue
-						end
-					end
-
-					break
+			else
+				if waypoint.Label=="Jump" or waypoint.Label=="Jump1" then state.walking:Jump(getHumanoid()) end
+				if not state.walking:Traverse(waypoint.Position,true,4) then
+					logger.warn("Walking waypoint blocked",stepLabel or "destination")
+					error("return",0)
 				end
-
-				if distanceTo(waypoint.Position, true) > 4 or math.abs(position2.Y - waypoint.Position.Y) > 2 then
-					disableJumpRequests()
-				end
-			end
-
-			getHumanoid():MoveTo(waypoint.Position)
-
-			while distanceTo(waypoint.Position, true) > 4 do
-				if not RunService.Heartbeat:Wait() then
-					break
-				end
-
-				if not (distanceTo(position2) < 0.1) then
-					stuckTime = 0
-				else
-					stuckTime += RunService.Heartbeat:Wait()
-					if stuckTime > 0.1 then
-						stopMovement()
-						return
-					end
-				end
-
-				position2 = getRootPart().Position
 			end
 		end
 	end
 
+
 	goTo = function(target, label, gentleTween)
  if state.dev then state.dev:Record("Travel",label or tostring(target)) end
  if state.rbcCombat then state.rbcCombat.farmingTick=nil end
+ if state.walking then state.walking:ClearField() end
 		if distanceTo(target) > 10 then
 			if not state.fasttween then
 				state.stopface = true
@@ -53693,6 +53732,7 @@ local qolIcons = {
  end
  function combat:KeepMoving(force)
   local now=os.clock()
+  if state.walking and (state.walking.active or state.walking.fieldPath and now<state.walking.fieldPath.expires) then return end
   if not cfg.autofarm.enabled or state.stop or state.fasttween or state.stopface or state.hiveProgression and state.hiveProgression.busy then return end
   if not self.farmingTick or now-self.farmingTick>4 then return end
   local root=getRootPart();local humanoid=getHumanoid()
@@ -53706,7 +53746,7 @@ local qolIcons = {
   if smiley and smiley.claimStarted and now-smiley.claimStarted<1.5 then return end
   if self.keepPosition and self:Flat(root.Position-self.keepPosition).Magnitude>0.6 then self.keepPosition=root.Position;self.keepTime=now;if not force then return end end
   if not self.keepPosition then self.keepPosition=root.Position;self.keepTime=now;if not force then return end end
-  if not force and now-(self.keepTime or now)<0.12 then return end
+  if not force and now-(self.keepTime or now)<0.3 then return end
   self.keepTime=now
    local point=self:MovingPoint(options)
    if not point then
@@ -53723,27 +53763,34 @@ local qolIcons = {
  end
 
 	function combat:RecoverMovement(options)
-		local root = getRootPart().Position
-		local now = os.clock()
-		if not self.progressPosition or self:Flat(root-self.progressPosition).Magnitude > 1.5 then
-			self.progressPosition, self.progressTime = root, now
+		if state.walking and state.walking:StepField(options,self) then return true end
+		local rootPart,humanoid=getRootPart(),getHumanoid()
+		if not rootPart or not humanoid or humanoid.Health<=0 or humanoid.Sit or humanoid.PlatformStand then return false end
+		local root,now=rootPart.Position,os.clock()
+		if self.progressField~=currentField or not self.progressPosition or self:Flat(root-self.progressPosition).Magnitude>1.5 then
+			self.progressField,self.progressPosition,self.progressTime=currentField,root,now
+			self.recoveryCount=0
 			return false
 		end
-		if now - (self.progressTime or now) < 0.75 then return false end
-		self.progressTime = now
-		nextMoveTime = nil
-		self.lastUpdate, self.driving, self.lastGoal = nil, nil, nil
-		local mobs = self:Mobs(currentField, root)
-		for i = 1, 12 do
-			local angle = i * math.pi/6 + now % (2*math.pi)
-			local point = root + Vector3.new(math.cos(angle)*7, 0, math.sin(angle)*7)
-			if self:Safe(point, root, currentField, mobs, nil, options) then
-				getHumanoid():MoveTo(point)
-				return true
-			end
+		if now-(self.progressTime or now)<0.75 or humanoid.FloorMaterial==Enum.Material.Air then return false end
+		self.progressTime=now;self.recoveryCount=(self.recoveryCount or 0)+1
+		nextMoveTime=nil
+		self.lastUpdate,self.driving,self.lastGoal=nil,nil,nil
+		if state.walking then state.walking:Jump(humanoid) end
+		local desired=humanoid.WalkToPoint
+		local point=self:MovingPoint(options,desired)
+		if state.walking and self.recoveryCount>=2 then
+			local goal=desired and self:Flat(desired-root).Magnitude>5 and getFieldAt(desired)==currentField and desired or point
+			if goal then state.walking:RequestFieldPath(goal,options,self) end
+		end
+		if point then
+			humanoid:MoveTo(point);self.motionUntil=now+0.2
+			self:SetIntent("Jumping past a farming obstacle",point,options)
+			return true
 		end
 		return false
 	end
+
 
 	function combat:FarmDestination(options, fallback)
 		local frame = gameGui.RBChallenge:FindFirstChild("MainFrame")
@@ -62215,13 +62262,51 @@ do
 			return true
 		end
 
+		function questData:PriorityName(npc)
+			if type(npc) ~= "string" then return "" end
+			if npc:find("Bee Bear", 1, true) then return "Bee Bear" end
+			if npc:find("Gummy Bear", 1, true) then return "Gummy Bear" end
+			return npc
+		end
+		function questData:TaskPriority(task)
+			local priorities = cfg.autoquest.priorities
+			local value = type(priorities) == "table" and tonumber(priorities[self:PriorityName(task.NPC)]) or 0
+			return math.clamp(value or 0, 0, 10)
+		end
+		function questData:ClaimOrder(selected)
+			local names = {}
+			if type(selected) == "table" then for name, enabled in pairs(selected) do if enabled == true then table.insert(names, name) end end end
+			table.sort(names, function(a, b)
+				local priorityA, priorityB = self:TaskPriority({NPC = a}), self:TaskPriority({NPC = b})
+				if priorityA ~= priorityB then return priorityA > priorityB end
+				return a < b
+			end)
+			return names
+		end
+		function questData:HighestFarmPriority(data)
+			local highest = -1
+			for _, task in ipairs(data) do if self:TaskField(task) then highest = math.max(highest, self:TaskPriority(task)) end end
+			return highest
+		end
+		function questData:ActionLess(a, b)
+			if a == b then return false end
+			local priorityA, priorityB = self:TaskPriority(a), self:TaskPriority(b)
+			if priorityA ~= priorityB then return priorityA > priorityB end
+			local weightA = a.Type == "Ant" and 2 or a.Type == "Rage" and 1 or 0
+			local weightB = b.Type == "Ant" and 2 or b.Type == "Rage" and 1 or 0
+			if weightA ~= weightB then return weightA > weightB end
+			return self:TaskKey(a) < self:TaskKey(b)
+		end
+
 		function questData:TaskKey(task)
-			return table.concat({tostring(task.Title or ""), tostring(task.TaskIndex or ""), tostring(task.Type or ""),
+			return table.concat({tostring(task.NPC or ""), tostring(task.Title or ""), tostring(task.TaskIndex or ""), tostring(task.Type or ""),
 				tostring(task.Field or ""), tostring(task.Color or ""), tostring(task.Description or "")}, "|")
 		end
 
 		function questData:TaskLess(a, b)
 			if a == b then return false end
+			local priorityA, priorityB = self:TaskPriority(a), self:TaskPriority(b)
+			if priorityA ~= priorityB then return priorityA > priorityB end
 			local keyA, keyB = self:TaskKey(a), self:TaskKey(b)
 			local current = self.Current and self:TaskKey(self.Current)
 			if (keyA == current) ~= (keyB == current) then return keyA == current end
@@ -62366,8 +62451,7 @@ do
 			local popStarAura = cfg.autofarm.autopopstar and (buffs["Pop Star Aura"] or buffs["Tidal Surge"]) or cfg.autofarm.autoscorchingstar and buffs["Scorching Star Aura"] or cfg.autofarm.autogummystar and buffs["Gummy Star Aura"]
 
 			if not popStarAura and cfg.autoquest.claim2 then
-				for k, selected in pairs(cfg.autoquest.claim2) do
-					if selected ~= true then continue end
+				for _, k in ipairs(questData:ClaimOrder(cfg.autoquest.claim2)) do
 					if k ~= "Bee Bear" then
 						if k == "Brown Bear" or k == "Black Bear" or k == "Mother Bear" or not ((k ~= "Spirit Bear" or state.bees < 35) and (k ~= "Onett" or not (state.bees >= 30)) and not ((k == "Polar Bear" or k == "Honey Bee") and state.bees >= 15 or not ((k ~= "Dapper Bear" or not (not not (state.bees >= 10) and state.dapper)) and (k ~= "Riley Bee" or not (not not (state.bees >= 15) and state.redhq)) and (k ~= "Bucko Bee" or not state.bluehq) and (k ~= "Science Bear" or not (state.bees >= 10)) and (k ~= "Panda Bear" or not (state.bees >= 5))))) then
 							v132(k)
@@ -62469,6 +62553,7 @@ do
 													v140.Theme = v136.Theme
 													v140.Description = description
 													v140.Title = v136.Name
+													v140.NPC = npc
 
 													if not (v140.Type ~= "Farm" or not autoquest.ants or not (not not (state.bees >= 15) and v139.Zone == "Ant Field")) then
 														v140.Type = "Ant"
@@ -62520,11 +62605,11 @@ do
 				if not popStarAura then
 					local tool_ = nil
 
-					table.sort(data2, function(v134, v135)
-						return v134.Type == "Ant" and v135.Type == "Rage"
-					end)
+					local farmPriority = questData:HighestFarmPriority(data)
+					table.sort(data2, function(a, b) return questData:ActionLess(a, b) end)
 
 					for _, v134 in ipairs(data2) do
+						if questData:TaskPriority(v134) < farmPriority then continue end
 						if v134.Type == "Ant" then
 							doAntChallenge()
 							continue
@@ -62591,14 +62676,11 @@ do
 								end
 							end
 
-							if not (not not (state.bees >= 5) and (v134.Type == "Rage" or string.find(v134.Description, "Ladybug")) and not mobCooldown(monsterSpawners["Ladybug Bush 2"])) then
-
+							if state.bees >= 5 and (v134.Type == "Rage" or string.find(v134.Description, "Ladybug")) and not mobCooldown(monsterSpawners["Ladybug Bush 2"]) then
+								questData:Status(v134.Type == "Mob" and "Auto Quest: Defeating Ladybug" or "Auto Quest: Collecting rage tokens from Ladybug", "(" .. v134.Title .. ")")
+								if v131("Ladybug Bush 2", "Ladybug Bush 3") then return end
 							end
-							questData:Status(v134.Type == "Mob" and "Auto Quest: Defeating Ladybug" or "Auto Quest: Collecting rage tokens from Ladybug", "(" .. v134.Title .. ")")
-							if not v131("Ladybug Bush 2", "Ladybug Bush 3") then
-
-							end
-							return
+							continue
 						end
 
 						if v134.Type == "Feed" then
@@ -70342,6 +70424,29 @@ which bees and get all 3 targets if
 				end
 
 				Quests.AddDropdown("Auto Claim Quests", questNpcs, nil, nil, "autoquest", "claim2", { Multiple = true })
+				do
+					local priorityFolder = quests.AddFolder("Quest Priority", true)
+					priorityFolder.AddLabel("Higher numbers run first (0-10). Only enabled quest givers are considered.")
+					if type(cfg.autoquest.priorities) ~= "table" then cfg.autoquest.priorities = {} end
+					local priorityNames = {}; for _, name in ipairs(questNpcs) do table.insert(priorityNames, name) end
+					if state.beesmas then table.insert(priorityNames, "Gummy Bear"); table.insert(priorityNames, "Stick Bug") end
+					local sliders, updating = {}, false
+					for _, name in ipairs(priorityNames) do
+						sliders[name] = priorityFolder.AddSlider(name, function()
+							if updating or not configStore.ready then return end
+							questData:Invalidate(); saveConfig()
+						end, 0, 10, cfg.autoquest.priorities, name, {Left = true})
+					end
+					priorityFolder.AddButton("Reset Quest Priorities", function()
+						updating = true
+						for name in pairs(cfg.autoquest.priorities) do cfg.autoquest.priorities[name] = 0 end
+						for _, slider in pairs(sliders) do slider.Set(0) end
+						updating = false
+						questData:Invalidate(); saveConfig()
+					end, 160)
+					priorityFolder.Toggle(true, true)
+				end
+
 				Quests.Toggle(true)
 				controls.bestbluefield = questSettingsFolder.AddDropdown("Best Blue Field", state.bluefields, true, nil, "autoquest", "bestbluefield", { Field = true, Width = 250 })
 				controls.bestredfield = questSettingsFolder.AddDropdown("Best Red Field", state.redfields, true, nil, "autoquest", "bestredfield", { Field = true, Width = 250 })
@@ -73820,13 +73925,14 @@ do
    if horizontal.Magnitude<0.15 then horizontal=Vector3.zero end
   else
    local heading=flat.Unit
-   local forward=math.max(0,horizontal:Dot(heading))
-   local lateral=horizontal-heading*forward
+   local lateral=(horizontal-heading*horizontal:Dot(heading))*decay
    local cap=math.max(0,speed)*1.05
    if distance and not (state.rbcCombat and state.rbcCombat.farmingTick and os.clock()-state.rbcCombat.farmingTick<4) then cap=math.min(cap,math.max(3,math.sqrt(480*math.max(0,distance-0.5)))) end
-   forward=math.min(forward,cap)
-   horizontal=heading*forward+lateral*decay
-   if horizontal.Magnitude>cap and cap>0 then horizontal=horizontal.Unit*cap end
+   -- Redirect existing momentum through turns instead of braking to zero.
+   local retained=math.min(horizontal.Magnitude,cap)
+   if lateral.Magnitude>retained then lateral=lateral.Unit*retained end
+   local forward=math.sqrt(math.max(0,retained*retained-lateral:Dot(lateral)))
+   horizontal=heading*forward+lateral
   end
   return Vector3.new(horizontal.X,velocity.Y,horizontal.Z)
  end
