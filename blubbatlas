@@ -1223,6 +1223,7 @@ httprequest = function(requestOptions, v25)
 end
 
 stopMovement = function()
+	if state and state.tadSync then state.tadSync:Reset() end
 	if state and state.walking then state.walking:Cancel() end
 	local humanoid = getHumanoid()
 
@@ -46326,6 +46327,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 		}
 
 		patterns = {
+			tadsync = { 0, 0, 0, 0 }, -- Dynamic field-edge pattern; generated from the current field.
 			CornerXSnake = { 20, 20, 0, 0, "4E", "1S", "4W", "1S", "4E", "1S", "4W", "1S", "4E" },
 			Diamond = { 0, 20, 20, 0, "4SW", "4SE", "4NE", "4NW" },
 			Square = { 15, 15, 0, 0, "3S", "3E", "3N", "3W" },
@@ -53732,6 +53734,7 @@ local qolIcons = {
  end
  function combat:KeepMoving(force)
   local now=os.clock()
+  if state.tadSync and state.tadSync:OwnsMovement(now) then return end
   if state.walking and (state.walking.active or state.walking.fieldPath and now<state.walking.fieldPath.expires) then return end
   if not cfg.autofarm.enabled or state.stop or state.fasttween or state.stopface or state.hiveProgression and state.hiveProgression.busy then return end
   if not self.farmingTick or now-self.farmingTick>4 then return end
@@ -54197,6 +54200,7 @@ do
 end
 
 		farmStep = function(options)
+            if state.tadSync and state.tadSync.field then state.tadSync:Reset() end
             state.rbcCombat.farmingTick=os.clock();state.rbcCombat.farmingOptions=options
             if state.dev then
                 local flags={};for k,v in pairs(options) do if type(v)~="table" and typeof(v)~="Instance" then table.insert(flags,tostring(k).."="..tostring(v)) end end
@@ -54240,7 +54244,110 @@ end
 			end
 		end
 
-		walkPattern = function()
+do
+ -- Atlas field-edge adaptation for tadpole alts. Geometry follows each FlowerZone,
+ -- rather than replaying Pine-specific timed key presses in other fields.
+ local tadSync={}
+ state.tadSync=tadSync
+ function tadSync:Flat(point) return Vector3.new(point.X,0,point.Z) end
+ function tadSync:Reset()
+  if self.recoveryGeneration and state.walking.fieldGeneration==self.recoveryGeneration then state.walking:ClearField() end
+  if self.field and state.rbcCombat.intent and state.rbcCombat.intent:sub(1,8)=="tadsync:" then state.rbcCombat.planned=nil end
+  self.field,self.root,self.points,self.entry,self.lastTick,self.recoveryGeneration=nil,nil,nil,nil,nil,nil
+ end
+ function tadSync:Build(field,size,start,root)
+  self:Reset()
+  local halfX=math.max(0.5,math.min(size.X,field.Size.X)/2-2)
+  local halfZ=math.max(0.5,math.min(size.Z,field.Size.Z)/2-2)
+  local bevel=math.min(5,halfX*0.25,halfZ*0.25)
+  local points={}
+  for _,point in ipairs({
+   {-halfX+bevel,-halfZ},{halfX-bevel,-halfZ},{halfX,-halfZ+bevel},{halfX,halfZ-bevel},
+   {halfX-bevel,halfZ},{-halfX+bevel,halfZ},{-halfX,halfZ-bevel},{-halfX,-halfZ+bevel},
+  }) do table.insert(points,field.CFrame:PointToWorldSpace(Vector3.new(point[1],0,point[2]))) end
+  self.field,self.frame,self.size,self.start,self.root,self.points=field,field.CFrame,size,start,root,points
+  self.index=({["Top Left"]=1,["Top Right"]=3,["Bottom Right"]=5,["Bottom Left"]=7})[start]
+  if not self.index then
+   -- Join the nearest edge once, then keep circling instead of cutting through the center each lap.
+   local best=math.huge
+   for i,point in ipairs(points) do
+    local previous=points[(i-2)%#points+1]
+    local edge=self:Flat(point-previous)
+    local fraction=math.clamp(self:Flat(root.Position-previous):Dot(edge)/math.max(0.001,edge:Dot(edge)),0,1)
+    local entry=previous+edge*fraction
+    local distance=self:Flat(entry-root.Position).Magnitude
+    if distance<best then best=distance;self.index=i;self.entry=entry end
+   end
+  end
+  self.movedAt,self.goalAt,self.nextRecovery,self.lastIssue=os.clock(),os.clock(),0,-math.huge
+  self.progress,self.bestDistance,self.issuedGoal,self.progressGoal=root.Position,math.huge,nil,nil
+ end
+ function tadSync:OwnsMovement(now)
+  return self.field==currentField and self.lastTick and now-self.lastTick<0.25
+   and cfg.autofarm.enabled and cfg.autofarm.patternenabled and cfg.autofarm.pattern=="tadsync"
+   and not (cfg.autofarm.patternblacklist and cfg.autofarm.patternblacklist[currentFieldName])
+ end
+ function tadSync:Step(options)
+  local walking,combat=state.walking,state.rbcCombat
+  local root,humanoid=walking:Parts()
+  if state.stop or state.fasttween or state.stopface or walking.active or not walking:Alive(root,humanoid)
+   or humanoid.Sit or humanoid.PlatformStand or state.hiveProgression and state.hiveProgression.busy
+   or not currentField or not vector or getFieldAt(root.Position)~=currentField then self:Reset();return false end
+  if self.field~=currentField or self.root~=root or self.frame~=currentField.CFrame or self.size~=vector or self.start~=cfg.autofarm.patternstart then
+   walking:ClearField()
+   self:Build(currentField,vector,cfg.autofarm.patternstart,root)
+  end
+  local now=os.clock()
+  self.lastTick=now;combat.farmingTick=now;combat.farmingOptions=options
+  local points,count=self.points,#self.points
+  local lead=math.clamp(humanoid.WalkSpeed*0.12,1,6)
+  if self.entry and self:Flat(root.Position-self.entry).Magnitude<=lead then self.entry=nil end
+  if not self.entry then
+   for _=1,count do
+    local point,previous=points[self.index],points[(self.index-2)%count+1]
+    local edge=self:Flat(point-previous)
+    local radius=math.min(lead,edge.Magnitude*0.35)
+    local offset=self:Flat(root.Position-point)
+    local passed=offset:Dot(edge)>=0 and edge.Magnitude>0
+     and math.abs(offset.X*edge.Z-offset.Z*edge.X)/edge.Magnitude<=radius
+    if offset.Magnitude>radius and not passed then break end
+    self.index=self.index%count+1
+   end
+  end
+  local point=self.entry or points[self.index]
+  local goal=Vector3.new(point.X,root.Position.Y,point.Z)
+  local distance=self:Flat(goal-root.Position).Magnitude
+  if not self.progressGoal or self:Flat(goal-self.progressGoal).Magnitude>0.1 then
+   self.progressGoal,self.bestDistance,self.goalAt=goal,distance,now
+  elseif distance<self.bestDistance-0.4 then self.bestDistance,self.goalAt=distance,now end
+  if self:Flat(root.Position-self.progress).Magnitude>0.5 then self.progress,self.movedAt=root.Position,now end
+  local stalled=math.max(now-self.movedAt,now-self.goalAt)
+  if stalled>=0.65 and now>=(self.jumpAt or 0) then walking:Jump(humanoid);self.jumpAt=now+1 end
+  if stalled>=1.25 and now>=self.nextRecovery then
+   self.nextRecovery=now+2.5
+   local generation=walking.fieldGeneration
+   walking:RequestFieldPath(goal,options,combat)
+   if walking.fieldGeneration~=generation then self.recoveryGeneration=walking.fieldGeneration end
+  end
+  local recovering=self.recoveryGeneration and walking:StepField(options,combat)
+  if recovering then
+   self.goalAt=now;self.bestDistance=distance;self.lastIssue=-math.huge
+  elseif not self.issuedGoal or self:Flat(goal-self.issuedGoal).Magnitude>0.1 or now-self.lastIssue>=0.15 then
+   humanoid:MoveTo(goal);self.issuedGoal,self.lastIssue=goal,now
+  end
+  nextMoveTime=nil;combat.motionUntil=now+0.2
+  combat:SetIntent(recovering and "tadsync: recovering field edge" or "tadsync: field-edge loop",nil,nil)
+  if cfg.rbc.viewmovementtrail then
+   combat.planned=self.entry and {points[self.index],points[self.index%count+1]}
+    or {points[self.index%count+1],points[(self.index+1)%count+1]}
+  end
+  return true
+ end
+end
+
+		walkPattern = function(options)
+			if cfg.autofarm.pattern == "tadsync" then state.tadSync:Step(options or {}); return end
+			if state.tadSync.field then state.tadSync:Reset() end
 			local x = vector.X
 			local z = vector.Z
 			local pattern = patterns[cfg.autofarm.pattern]
@@ -69060,7 +69167,7 @@ end
 						farmStep(options)
 					end
 				else
-					walkPattern()
+					walkPattern(options)
 				end
 			else
 				local v136 = { [tracked.mondo.HumanoidRootPart.Position] = 40 }
@@ -70031,12 +70138,16 @@ which bees and get all 3 targets if
 			end
 
 			patternFolder.AddSwitch("Use Pattern", nil, "autofarm", "patternenabled")
-			local Pattern = patternFolder.AddDropdown("Pattern", { "CornerXSnake", "Tideshift", "Diamond", "Square", "E_lol" }, nil, nil, "autofarm", "pattern")
+			local Pattern = patternFolder.AddDropdown("Pattern", { "CornerXSnake", "Tideshift", "Diamond", "Square", "E_lol", "tadsync" }, nil, nil, "autofarm", "pattern")
+			patternFolder.AddLabel("tadsync: continuous field-edge loop for tadpole alts.")
+			patternFolder.AddLabel("Fits each field; leaves the center clear instead of chasing tokens.")
 
 			if cfg.misc.custompatterns then
 				for k, custompattern in pairs(cfg.misc.custompatterns) do
-					Pattern.Add(k)
-					patterns[k] = custompattern
+					if k ~= "tadsync" then
+						Pattern.Add(k)
+						patterns[k] = custompattern
+					end
 				end
 			end
 
@@ -70085,7 +70196,7 @@ which bees and get all 3 targets if
 			end, nil, nil, { Clear = true, Size = 200 })
 
 			patternFolder.AddTextBox("Delete Pattern", function(deleteName)
-				if deleteName == "" or deleteName == "CornerXSnake" or deleteName == "Diamond" or deleteName == "Square" or deleteName == "E_lol" or deleteName == "Tideshift" or not patterns[deleteName] then
+				if deleteName == "" or deleteName == "CornerXSnake" or deleteName == "Diamond" or deleteName == "Square" or deleteName == "E_lol" or deleteName == "Tideshift" or deleteName == "tadsync" or not patterns[deleteName] then
 					ui.Notify("Custom Pattern", "Pattern not found")
 				else
 					cfg.misc.custompatterns[deleteName] = nil
@@ -70098,6 +70209,10 @@ which bees and get all 3 targets if
 
 			patternFolder.AddButton("Export Pattern", function()
 				local pattern = cfg.autofarm.pattern
+				if pattern == "tadsync" then
+					ui.Notify("Pattern", "tadsync is built in and adapts automatically to each field; no import is needed.")
+					return
+				end
 				local patternPoints = patterns[pattern]
 
 				if patternPoints then
