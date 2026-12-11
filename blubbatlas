@@ -72553,8 +72553,8 @@ more accurate dodging]],
 				local walkSpeedSlider = nil
 				local multiplierSlider = nil
 
-				if cfg.vars.walkspeed > 90 then
-					cfg.vars.walkspeed = 90
+				if cfg.vars.walkspeed > 140 then
+					cfg.vars.walkspeed = 140
 				end
 
 				if cfg.vars.tweenspeed > 40 then
@@ -72605,7 +72605,7 @@ more accurate dodging]],
 					end
 				end, "vars", "walkdynamic")
 
-				walkSpeedSlider = Movement.AddSlider("Walk Speed", nil, 30, 90, "vars", "walkspeed", { Left = true })
+				walkSpeedSlider = Movement.AddSlider("Walk Speed", nil, 30, 140, "vars", "walkspeed", { Left = true })
 				multiplierSlider = Movement.AddSlider("Walk Speed Multiplier", nil, 1, 2, "vars", "walkspeed2", { Left = true, Decimal = true })
 
 				tweenSpeedSlider = Movement.AddSlider("Tween Speed", function()
